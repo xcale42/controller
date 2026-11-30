@@ -126,7 +126,7 @@ button:disabled {
   color: var(--muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  transition: border-color 0.25s ease, color 0.25s ease;
+  transition: border-color 0.25s ease, color 0.25s ease, opacity 0.25s ease;
 }
 
 .badge.ok {
@@ -135,19 +135,19 @@ button:disabled {
 }
 
 .badge.warn {
-  color: #cccccc;
-  border-color: #888888;
+  color: var(--status-connecting);
+  border-color: var(--status-connecting);
 }
 
 .badge.low {
-  color: #ffffff;
-  border-color: #ffffff;
+  color: var(--status-disconnected);
+  border-color: var(--status-disconnected);
   border-style: dashed;
 }
 
-/* Dim battery badge border while ESP32 reports voltage hold/rebound */
+/* Dim battery badge while ESP32 reports voltage hold/rebound without hiding warn/low colors */
 #batBadge.holding {
-  border-color: #242424;
+  opacity: 0.65;
 }
 
 /* ==================== Connection Status Pill ==================== */

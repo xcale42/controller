@@ -19,10 +19,20 @@
 
   // ==================== Control Timing Constants ====================
   const LOOP_MS      = 33;  // ~30 Hz control loop tick
-  const HEARTBEAT_MS = 150; // Keep-alive resend interval (ESP32 failsafe is 400 ms)
+  const HEARTBEAT_MS = 100; // Keep-alive resend interval (ESP32 failsafe is 500 ms)
   const GYRO_TAU_MS  = 160; // Exponential low-pass filter time constant for tilt
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+  /**
+   * Wrap an angle delta into (-180, 180] degrees to avoid discontinuity across +/-180.
+   * @param {number} deg
+   * @returns {number}
+   */
+  function wrapAngleDeg(deg) {
+    const wrapped = (((deg + 180) % 360) + 360) % 360 - 180;
+    return wrapped === -180 ? 180 : wrapped;
+  }
 
   /**
    * Apply a 1D deadzone and blended quadratic/linear response curve for sliders.
@@ -62,6 +72,38 @@
    */
   function accelToDeg(accel) {
     return Math.asin(clamp(accel / 9.81, -1, 1)) * (180 / Math.PI);
+  }
+
+  /**
+   * Compute orientation-compensated roll (steering) and pitch (throttle) angles
+   * in degrees using atan2 to prevent flat-phone folding and reduce roll-pitch coupling.
+   * @param {{ x: number, y: number, z: number }} ag - accelerationIncludingGravity
+   * @param {number} [screenAngle=0] - Screen orientation angle (0, 90, 180, 270/-90).
+   * @param {boolean} [invertAxes=false] - Invert accelerometer sign (e.g., iOS/WebKit).
+   * @returns {{ degX: number, degY: number }}
+   */
+  function computeTiltAngles(ag, screenAngle = 0, invertAxes = false) {
+    const sign = invertAxes ? -1 : 1;
+    const ax = ag.x * sign;
+    const ay = ag.y * sign;
+    const az = ag.z * sign;
+
+    let sx = ax;
+    let sy = ay;
+    if (screenAngle === 90) {
+      sx = -ay;
+      sy = ax;
+    } else if (screenAngle === 270 || screenAngle === -90) {
+      sx = ay;
+      sy = -ax;
+    } else if (screenAngle === 180) {
+      sx = -ax;
+      sy = -ay;
+    }
+
+    const degX = Math.atan2(sx, Math.hypot(sy, az)) * (180 / Math.PI);
+    const degY = Math.atan2(az, sy) * (180 / Math.PI);
+    return { degX, degY };
   }
 
   /**
@@ -120,9 +162,11 @@
     HEARTBEAT_MS,
     GYRO_TAU_MS,
     clamp,
+    wrapAngleDeg,
     shapeAxis,
     shapeJoystick,
     accelToDeg,
+    computeTiltAngles,
     shapeGyroDeg,
     encodeControlPacket,
     decodeBatteryTelemetry

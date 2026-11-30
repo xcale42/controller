@@ -8,14 +8,15 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 
 ## Features
 
-- **Web Bluetooth (Nordic UART Service)** — Direct browser-to-ESP32 BLE connection with a coalesced non-blocking write queue running at ~30 Hz (`33 ms`) plus `150 ms` heartbeat keep-alive packets.
-- **Dual Drive Layouts**
+- **Web Bluetooth (Nordic UART Service)** — Direct browser-to-ESP32 BLE connection with a coalesced non-blocking write queue running at ~30 Hz (`33 ms`), immediate flush on discrete actions/stops, and `100 ms` heartbeat keep-alive packets (`500 ms` ESP32 failsafe).
+- **Dual Drive Layouts + Desktop Keyboard**
   - **Slider Mode:** Independent vertical Throttle (`Y`), horizontal Strafe (`X`), and Rotation (`R`) tracks with deadzone and blended quadratic/linear response curves.
   - **360° Joystick Mode:** Radial omnidirectional joystick (`X` / `Y`) paired with an independent Rotation (`R`) slider.
-- **Gyroscope Tilt Steering** — Accelerometer-based low-pass filtered tilt control (`Y` throttle and `R` rotation) with one-tap **ZERO** recalibration and automatic screen orientation handling.
+  - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, and `Shift` to hold `DEFEND`.
+- **Gyroscope Tilt Steering** — Decoupled `atan2` accelerometer tilt control (`Y` throttle and `R` rotation) with low-pass filtering, iOS/Android axis normalization, one-tap **ZERO** recalibration, and automatic screen orientation handling.
 - **Action Controls** — `FIRE` (toggle) and `DEFEND` (momentary hold) flags packed directly into the control frame.
 - **12V Battery Telemetry** — Real-time percentage and voltage badge (`ok`, `warn`, `low`) with visual dimming during ESP32 voltage hold/rebound periods.
-- **Built-in Safety Failsafes** — Automatically zeros all axes and releases action flags on tab switch (`visibilitychange`), window blur, page hide, lost pointer capture, or BLE disconnect; acquires Screen Wake Lock while connected.
+- **Built-in Safety Failsafes** — Automatically disables gyro, zeroes all axes, clears held keys/pointers, and releases action flags on tab switch (`visibilitychange`), window blur, page hide, lost pointer capture, or BLE disconnect; acquires Screen Wake Lock while connected.
 
 ---
 

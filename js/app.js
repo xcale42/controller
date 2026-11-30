@@ -2,8 +2,9 @@
  * Team14 Mecanum BLE Controller — Main Application
  *
  * Manages Web Bluetooth (GATT) connectivity, non-blocking 30 Hz control packet
- * transmission with heartbeat keep-alive, multi-touch pointer-capture controls,
- * gyroscope tilt steering, Screen Wake Lock, and background safety failsafes.
+ * transmission with 100 ms heartbeat keep-alive, multi-touch pointer-capture
+ * controls, desktop keyboard driving, decoupled atan2 gyroscope tilt steering,
+ * Screen Wake Lock, and background safety failsafes.
  */
 (() => {
   'use strict';
@@ -16,13 +17,19 @@
     HEARTBEAT_MS,
     GYRO_TAU_MS,
     clamp,
+    wrapAngleDeg,
     shapeAxis,
     shapeJoystick,
-    accelToDeg,
+    computeTiltAngles,
     shapeGyroDeg,
     encodeControlPacket,
     decodeBatteryTelemetry
   } = window.MecanumProtocol;
+
+  // Apple WebKit (iOS / iPadOS / Bluefy) reports accelerationIncludingGravity
+  // with opposite sign relative to Android Chrome / W3C convention.
+  const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   // ==================== Application State ====================
   const state = { x: 0, y: 0, r: 0, fire: false, defend: false };
@@ -32,6 +39,7 @@
   let txChar = null;
   let wakeLock = null;
 
+  let isConnecting = false;
   let isWriting = false;
   let pendingBytes = null;
   let lastPacketKey = '';
@@ -39,6 +47,9 @@
 
   let joyMode = false;
   let gyroEnabled = false;
+
+  const controlResets = [];
+  const pressedKeys = new Set();
 
   // ==================== DOM References ====================
   const connectBtn  = document.getElementById('connectBtn');
@@ -54,13 +65,13 @@
   const strafeWrap     = document.getElementById('strafeWrap');
   const joyWrap        = document.getElementById('joyWrap');
 
-  const trackY = document.getElementById('trackY');
-  const thumbY = document.getElementById('thumbY');
-  const trackX = document.getElementById('trackX');
-  const thumbX = document.getElementById('thumbX');
-  const trackR = document.getElementById('trackR');
-  const thumbR = document.getElementById('thumbR');
-  const joyPad = document.getElementById('joyPad');
+  const trackY   = document.getElementById('trackY');
+  const thumbY   = document.getElementById('thumbY');
+  const trackX   = document.getElementById('trackX');
+  const thumbX   = document.getElementById('thumbX');
+  const trackR   = document.getElementById('trackR');
+  const thumbR   = document.getElementById('thumbR');
+  const joyPad   = document.getElementById('joyPad');
   const joyThumb = document.getElementById('joyThumb');
 
   const fireBtn   = document.getElementById('fireBtn');
@@ -109,7 +120,7 @@
     if (lockY && !lockX) {
       return { maxRx: Math.max(1, (rect.width - rect.height) / 2), maxRy: 1 };
     }
-    const refGap = Math.max(6, (trackY.offsetWidth - thumbSize) / 2 || 8);
+    const refGap = Math.max(6, Math.round(rect.width * 0.04));
     const maxR = Math.max(1, rect.width / 2 - thumbSize / 2 - refGap);
     return { maxRx: maxR, maxRy: maxR };
   }
@@ -120,6 +131,11 @@
 
     batBadge.textContent = `12V: ${telemetry.pct}% (${telemetry.volts}V)`;
     batBadge.className = `badge ${telemetry.level}${telemetry.isHolding ? ' holding' : ''}`;
+  }
+
+  function resetBatteryBadge() {
+    batBadge.textContent = '12V: --% (--.-V)';
+    batBadge.className = 'badge';
   }
 
   // ==================== BLE Write Queue & 30 Hz Control Loop ====================
@@ -139,7 +155,8 @@
         await rxChar.writeValue(bytes);
       }
     } catch {
-      // Transient GATT busy errors are recovered on the next heartbeat tick.
+      // Invalidate cached key so the very next 33 ms loop tick retries immediately.
+      lastPacketKey = '';
     } finally {
       isWriting = false;
       if (pendingBytes) {
@@ -150,19 +167,24 @@
     }
   }
 
-  setInterval(() => {
-    if (!rxChar) return;
+  function flushControlPacket(force = false) {
+    if (!rxChar) return null;
     const now = performance.now();
     const pkt = encodeControlPacket(state);
     const key = pkt.join(',');
-    if (key !== lastPacketKey || now - lastSentMs >= HEARTBEAT_MS) {
+    if (force || key !== lastPacketKey || now - lastSentMs >= HEARTBEAT_MS) {
       lastPacketKey = key;
       lastSentMs = now;
-      enqueueWrite(pkt);
+      return enqueueWrite(pkt);
     }
+    return null;
+  }
+
+  setInterval(() => {
+    flushControlPacket(false);
   }, LOOP_MS);
 
-  // ==================== Wake Lock & Safety Failsafes ====================
+  // ==================== Wake Lock & Visual Sync ====================
   async function acquireWakeLock() {
     if (!('wakeLock' in navigator)) return;
     try {
@@ -190,7 +212,112 @@
     defendBtn.setAttribute('aria-pressed', String(state.defend));
   }
 
+  function syncDriveVisuals(x, y, r) {
+    const limR = getMaxTravel(trackR, thumbR, false, true);
+    const offR = (r / 100) * limR.maxRx;
+    thumbR.style.transform = `translate(calc(-50% + ${offR}px), -50%)`;
+    trackR.setAttribute('aria-valuenow', String(r));
+
+    if (joyMode) {
+      const limJ = getMaxTravel(joyPad, joyThumb, false, false);
+      let dx = (x / 100) * limJ.maxRx;
+      let dy = (-y / 100) * limJ.maxRy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > limJ.maxRx) {
+        dx *= limJ.maxRx / dist;
+        dy *= limJ.maxRx / dist;
+      }
+      joyThumb.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    } else {
+      const limX = getMaxTravel(trackX, thumbX, false, true);
+      const limY = getMaxTravel(trackY, thumbY, true, false);
+      const offX = (x / 100) * limX.maxRx;
+      const offY = (-y / 100) * limY.maxRy;
+      thumbX.style.transform = `translate(calc(-50% + ${offX}px), -50%)`;
+      thumbY.style.transform = `translate(-50%, calc(-50% + ${offY}px))`;
+      trackX.setAttribute('aria-valuenow', String(x));
+      trackY.setAttribute('aria-valuenow', String(y));
+    }
+  }
+
+  // ==================== Gyroscope Tilt Steering (Y: Throttle, X-Tilt: Rotate) ====================
+  let baseTiltX = null;
+  let baseTiltY = null;
+  let smoothTiltX = 0;
+  let smoothTiltY = 0;
+  let lastMotionMs = 0;
+
+  function syncGyroVisuals(r, y) {
+    const limR = getMaxTravel(trackR, thumbR, false, true);
+    const limY = getMaxTravel(trackY, thumbY, true, false);
+    const offR = (r / 100) * limR.maxRx;
+    const offY = (-y / 100) * limY.maxRy;
+    thumbR.style.transform = `translate(calc(-50% + ${offR}px), -50%)`;
+    thumbY.style.transform = `translate(-50%, calc(-50% + ${offY}px))`;
+    trackR.setAttribute('aria-valuenow', String(r));
+    trackY.setAttribute('aria-valuenow', String(y));
+  }
+
+  function setGyroTouchDisabled(disabled) {
+    trackY.classList.toggle('disabled', disabled);
+    trackR.classList.toggle('disabled', disabled);
+    joyPad.classList.toggle('disabled', disabled);
+  }
+
+  function disableGyro(flush = false) {
+    if (!gyroEnabled) return;
+    gyroEnabled = false;
+    baseTiltX = null;
+    baseTiltY = null;
+    window.removeEventListener('devicemotion', handleMotion);
+    gyroBtn.textContent = 'GYRO: OFF';
+    gyroBtn.classList.remove('active');
+    rezeroBtn.classList.add('hidden');
+    modeBtn.disabled = false;
+    setGyroTouchDisabled(false);
+    state.r = 0;
+    state.y = 0;
+    syncGyroVisuals(0, 0);
+    if (flush) flushControlPacket(true);
+  }
+
+  function handleMotion(event) {
+    if (!gyroEnabled) return;
+    const ag = event.accelerationIncludingGravity;
+    if (!ag || ag.x === null || ag.y === null || ag.z === null) return;
+
+    const angle = (screen.orientation && screen.orientation.angle !== undefined)
+      ? screen.orientation.angle
+      : (window.orientation || 0);
+
+    const { degX, degY } = computeTiltAngles(ag, angle, isAppleMobile);
+    const now = performance.now();
+
+    if (baseTiltX === null || baseTiltY === null) {
+      baseTiltX = smoothTiltX = degX;
+      baseTiltY = smoothTiltY = degY;
+      lastMotionMs = now;
+      return;
+    }
+
+    const dt = clamp(now - lastMotionMs, 1, 200);
+    lastMotionMs = now;
+    const alpha = 1 - Math.exp(-dt / GYRO_TAU_MS);
+
+    smoothTiltX += alpha * wrapAngleDeg(degX - smoothTiltX);
+    smoothTiltY = wrapAngleDeg(smoothTiltY + alpha * wrapAngleDeg(degY - smoothTiltY));
+
+    state.r = -shapeGyroDeg(wrapAngleDeg(smoothTiltX - baseTiltX));
+    state.y = shapeGyroDeg(wrapAngleDeg(smoothTiltY - baseTiltY));
+    syncGyroVisuals(state.r, state.y);
+  }
+
+  // ==================== Safety Failsafes ====================
   function resetAllControls() {
+    pressedKeys.clear();
+    disableGyro(false);
+    controlResets.forEach((reset) => reset());
+
     state.x = 0;
     state.y = 0;
     state.r = 0;
@@ -206,12 +333,7 @@
     syncFireBtn();
     syncDefendBtn();
 
-    if (rxChar) {
-      const pkt = encodeControlPacket(state);
-      lastPacketKey = pkt.join(',');
-      lastSentMs = performance.now();
-      enqueueWrite(pkt);
-    }
+    return flushControlPacket(true);
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -237,21 +359,35 @@
 
   async function connectGatt(bleDevice) {
     setStatus('CONNECTING...', 'connecting');
-    const server = await bleDevice.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE_UUID);
-    rxChar = await service.getCharacteristic(CHAR_RX_UUID);
-    txChar = await service.getCharacteristic(CHAR_TX_UUID);
+    try {
+      const server = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      const nextRx = await service.getCharacteristic(CHAR_RX_UUID);
+      const nextTx = await service.getCharacteristic(CHAR_TX_UUID);
 
-    txChar.removeEventListener('characteristicvaluechanged', onTxNotify);
-    txChar.addEventListener('characteristicvaluechanged', onTxNotify);
-    await txChar.startNotifications();
+      nextTx.removeEventListener('characteristicvaluechanged', onTxNotify);
+      nextTx.addEventListener('characteristicvaluechanged', onTxNotify);
+      await nextTx.startNotifications();
 
-    lastPacketKey = '';
-    setStatus('CONNECTED', 'connected');
-    connectBtn.textContent = 'DISCONNECT';
-    connectBtn.classList.remove('primary');
-    connectBtn.classList.add('danger');
-    acquireWakeLock();
+      rxChar = nextRx;
+      txChar = nextTx;
+      lastPacketKey = '';
+
+      const label = bleDevice.name ? `CONNECTED · ${bleDevice.name}` : 'CONNECTED';
+      setStatus(label, 'connected');
+      connectBtn.textContent = 'DISCONNECT';
+      connectBtn.classList.remove('primary');
+      connectBtn.classList.add('danger');
+      acquireWakeLock();
+      flushControlPacket(true);
+    } catch (err) {
+      rxChar = null;
+      txChar = null;
+      if (bleDevice.gatt && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+      }
+      throw err;
+    }
   }
 
   function onDisconnected() {
@@ -259,11 +395,10 @@
     txChar = null;
     isWriting = false;
     pendingBytes = null;
-    state.fire = false;
-    state.defend = false;
-    syncFireBtn();
-    syncDefendBtn();
-    batBadge.classList.remove('holding');
+    lastPacketKey = '';
+
+    resetAllControls();
+    resetBatteryBadge();
     releaseWakeLock();
 
     setStatus('DISCONNECTED', 'disconnected');
@@ -277,13 +412,24 @@
       setStatus('WEB BLUETOOTH UNSUPPORTED', 'disconnected');
       return;
     }
+    if (isConnecting) return;
 
     if (device && device.gatt.connected) {
-      resetAllControls();
-      device.gatt.disconnect();
+      const stopWrite = resetAllControls();
+      if (stopWrite) {
+        await Promise.race([
+          stopWrite,
+          new Promise((resolve) => setTimeout(resolve, 50))
+        ]);
+      }
+      if (device && device.gatt.connected) {
+        device.gatt.disconnect();
+      }
       return;
     }
 
+    isConnecting = true;
+    connectBtn.disabled = true;
     try {
       if (!device) {
         device = await navigator.bluetooth.requestDevice({
@@ -300,6 +446,9 @@
       }
       setStatus('DISCONNECTED', 'disconnected');
       console.error('BLE connection error:', err);
+    } finally {
+      isConnecting = false;
+      connectBtn.disabled = false;
     }
   });
 
@@ -326,13 +475,24 @@
       }
 
       thumb.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-      onChange(lockX ? 0 : dx / maxRx, lockY ? 0 : -dy / maxRy);
+      onChange(lockX ? 0 : dx / maxRx, lockY ? 0 : -dy / maxRy, false);
+    };
+
+    const reset = () => {
+      if (activeId !== null) {
+        const id = activeId;
+        activeId = null;
+        if (el.hasPointerCapture && el.hasPointerCapture(id)) {
+          try { el.releasePointerCapture(id); } catch {}
+        }
+      }
+      thumb.style.transform = 'translate(-50%, -50%)';
     };
 
     el.addEventListener('pointerdown', (e) => {
       if (activeId !== null) return;
       activeId = e.pointerId;
-      el.setPointerCapture(activeId);
+      try { el.setPointerCapture(activeId); } catch {}
       rect = el.getBoundingClientRect();
       const limits = getMaxTravel(el, thumb, lockX, lockY);
       maxRx = limits.maxRx;
@@ -348,48 +508,55 @@
       if (e.pointerId !== activeId) return;
       activeId = null;
       thumb.style.transform = 'translate(-50%, -50%)';
-      onChange(0, 0);
+      onChange(0, 0, true);
     };
 
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
     el.addEventListener('lostpointercapture', end);
+
+    controlResets.push(reset);
+    return reset;
   }
 
   setupPad(trackY, thumbY, {
     lockX: true,
-    onChange: (_, ny) => {
+    onChange: (_, ny, isEnd) => {
       if (!gyroEnabled) {
         state.y = shapeAxis(ny);
         trackY.setAttribute('aria-valuenow', String(state.y));
+        if (isEnd) flushControlPacket(true);
       }
     }
   });
 
   setupPad(trackX, thumbX, {
     lockY: true,
-    onChange: (nx) => {
+    onChange: (nx, _, isEnd) => {
       state.x = shapeAxis(nx);
       trackX.setAttribute('aria-valuenow', String(state.x));
+      if (isEnd) flushControlPacket(true);
     }
   });
 
   setupPad(trackR, thumbR, {
     lockY: true,
-    onChange: (nx) => {
+    onChange: (nx, _, isEnd) => {
       if (!gyroEnabled) {
         state.r = shapeAxis(nx);
         trackR.setAttribute('aria-valuenow', String(state.r));
+        if (isEnd) flushControlPacket(true);
       }
     }
   });
 
   setupPad(joyPad, joyThumb, {
-    onChange: (nx, ny) => {
+    onChange: (nx, ny, isEnd) => {
       if (!gyroEnabled) {
         const out = shapeJoystick(nx, ny);
         state.x = out.x;
         state.y = out.y;
+        if (isEnd) flushControlPacket(true);
       }
     }
   });
@@ -399,18 +566,30 @@
     e.preventDefault();
     state.fire = !state.fire;
     syncFireBtn();
+    flushControlPacket(true);
   });
 
   function setupHoldButton(btn, stateKey, onSync) {
     let activeId = null;
 
+    const reset = () => {
+      if (activeId !== null) {
+        const id = activeId;
+        activeId = null;
+        if (btn.hasPointerCapture && btn.hasPointerCapture(id)) {
+          try { btn.releasePointerCapture(id); } catch {}
+        }
+      }
+    };
+
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       if (activeId !== null) return;
       activeId = e.pointerId;
-      btn.setPointerCapture(activeId);
+      try { btn.setPointerCapture(activeId); } catch {}
       state[stateKey] = true;
       onSync();
+      flushControlPacket(true);
     });
 
     const release = (e) => {
@@ -418,92 +597,106 @@
       activeId = null;
       state[stateKey] = false;
       onSync();
+      flushControlPacket(true);
     };
 
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);
     btn.addEventListener('lostpointercapture', release);
+
+    controlResets.push(reset);
+    return reset;
   }
 
   setupHoldButton(defendBtn, 'defend', syncDefendBtn);
 
+  // ==================== Desktop Keyboard Controls (WASD / Arrows + Q/E + F + Shift) ====================
+  const MOVE_KEY_CODES = new Set([
+    'KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'
+  ]);
+
+  function applyKeyboardDrive() {
+    const y = (pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp') ? 100 : 0)
+            - (pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown') ? 100 : 0);
+    const x = (pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight') ? 100 : 0)
+            - (pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft') ? 100 : 0);
+    const r = (pressedKeys.has('KeyE') ? 100 : 0)
+            - (pressedKeys.has('KeyQ') ? 100 : 0);
+
+    state.x = x;
+    if (!gyroEnabled) {
+      state.y = y;
+      state.r = r;
+    }
+    syncDriveVisuals(state.x, state.y, state.r);
+    flushControlPacket(true);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+
+    if (e.code === 'KeyF' && !e.repeat) {
+      e.preventDefault();
+      state.fire = !state.fire;
+      syncFireBtn();
+      flushControlPacket(true);
+      return;
+    }
+
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
+      state.defend = true;
+      syncDefendBtn();
+      flushControlPacket(true);
+      return;
+    }
+
+    if (MOVE_KEY_CODES.has(e.code)) {
+      e.preventDefault();
+      if (!pressedKeys.has(e.code)) {
+        pressedKeys.add(e.code);
+        applyKeyboardDrive();
+      }
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (state.defend) {
+        state.defend = false;
+        syncDefendBtn();
+        flushControlPacket(true);
+      }
+      return;
+    }
+
+    if (MOVE_KEY_CODES.has(e.code) && pressedKeys.has(e.code)) {
+      pressedKeys.delete(e.code);
+      applyKeyboardDrive();
+    }
+  });
+
   // ==================== Control Mode Switch (Slider <-> 360° Joy) ====================
   modeBtn.addEventListener('click', () => {
+    if (gyroEnabled) return;
+    controlResets.forEach((reset) => reset());
+    pressedKeys.clear();
+
     joyMode = !joyMode;
     modeBtn.textContent = joyMode ? 'MODE: 360° JOY' : 'MODE: SLIDER';
     leftSliderWrap.classList.toggle('hidden', joyMode);
     strafeWrap.classList.toggle('hidden', joyMode);
     joyWrap.classList.toggle('hidden', !joyMode);
-    if (!gyroEnabled) {
-      state.x = 0;
-      state.y = 0;
-    }
+
+    state.x = 0;
+    state.y = 0;
+    state.r = 0;
+    syncDriveVisuals(0, 0, 0);
+    flushControlPacket(true);
   });
 
-  // ==================== Gyroscope Tilt Steering (Y: Throttle, X-Tilt: Rotate) ====================
-  let baseTiltX = null;
-  let baseTiltY = null;
-  let smoothTiltX = 0;
-  let smoothTiltY = 0;
-  let lastMotionMs = 0;
-
-  function syncGyroVisuals(r, y) {
-    const limR = getMaxTravel(trackR, thumbR, false, true);
-    const limY = getMaxTravel(trackY, thumbY, true, false);
-    const offR = (r / 100) * limR.maxRx;
-    const offY = (-y / 100) * limY.maxRy;
-    thumbR.style.transform = `translate(calc(-50% + ${offR}px), -50%)`;
-    thumbY.style.transform = `translate(-50%, calc(-50% + ${offY}px))`;
-    trackR.setAttribute('aria-valuenow', String(r));
-    trackY.setAttribute('aria-valuenow', String(y));
-  }
-
-  function handleMotion(event) {
-    if (!gyroEnabled) return;
-    const ag = event.accelerationIncludingGravity;
-    if (!ag || ag.x === null || ag.y === null || ag.z === null) return;
-
-    const angle = (screen.orientation && screen.orientation.angle !== undefined)
-      ? screen.orientation.angle
-      : (window.orientation || 0);
-
-    let rawAx = ag.x;
-    const rawAy = ag.z;
-    if (angle === 90) {
-      rawAx = -ag.y;
-    } else if (angle === 270 || angle === -90) {
-      rawAx = ag.y;
-    }
-
-    const degX = accelToDeg(rawAx);
-    const degY = accelToDeg(rawAy);
-    const now = performance.now();
-
-    if (baseTiltX === null || baseTiltY === null) {
-      baseTiltX = smoothTiltX = degX;
-      baseTiltY = smoothTiltY = degY;
-      lastMotionMs = now;
-      return;
-    }
-
-    const dt = clamp(now - lastMotionMs, 1, 200);
-    lastMotionMs = now;
-    const alpha = 1 - Math.exp(-dt / GYRO_TAU_MS);
-
-    smoothTiltX += alpha * (degX - smoothTiltX);
-    smoothTiltY += alpha * (degY - smoothTiltY);
-
-    state.r = -shapeGyroDeg(smoothTiltX - baseTiltX);
-    state.y = shapeGyroDeg(smoothTiltY - baseTiltY);
-    syncGyroVisuals(state.r, state.y);
-  }
-
-  function setGyroTouchDisabled(disabled) {
-    trackY.classList.toggle('disabled', disabled);
-    trackR.classList.toggle('disabled', disabled);
-    joyPad.classList.toggle('disabled', disabled);
-  }
-
+  // ==================== Gyroscope Controls ====================
   rezeroBtn.addEventListener('click', () => {
     baseTiltX = null;
     baseTiltY = null;
@@ -511,17 +704,7 @@
 
   gyroBtn.addEventListener('click', async () => {
     if (gyroEnabled) {
-      gyroEnabled = false;
-      baseTiltX = null;
-      baseTiltY = null;
-      window.removeEventListener('devicemotion', handleMotion);
-      gyroBtn.textContent = 'GYRO: OFF';
-      gyroBtn.classList.remove('active');
-      rezeroBtn.classList.add('hidden');
-      setGyroTouchDisabled(false);
-      state.r = 0;
-      state.y = 0;
-      syncGyroVisuals(0, 0);
+      disableGyro(true);
       return;
     }
 
@@ -538,6 +721,9 @@
       }
     }
 
+    controlResets.forEach((reset) => reset());
+    pressedKeys.clear();
+
     // Gyroscope mode uses the slider layout so live tilt feedback maps to Y and R tracks.
     if (joyMode) {
       joyMode = false;
@@ -545,17 +731,23 @@
       leftSliderWrap.classList.remove('hidden');
       strafeWrap.classList.remove('hidden');
       joyWrap.classList.add('hidden');
-      state.x = 0;
     }
+
+    state.x = 0;
+    state.y = 0;
+    state.r = 0;
+    syncDriveVisuals(0, 0, 0);
 
     baseTiltX = null;
     baseTiltY = null;
     gyroEnabled = true;
+    modeBtn.disabled = true;
     window.addEventListener('devicemotion', handleMotion);
     gyroBtn.textContent = 'GYRO: ON';
     gyroBtn.classList.add('active');
     rezeroBtn.classList.remove('hidden');
     setGyroTouchDisabled(true);
+    flushControlPacket(true);
   });
 
   // Check Web Bluetooth availability on startup.
