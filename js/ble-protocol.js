@@ -1,0 +1,130 @@
+/**
+ * Team14 Mecanum BLE Protocol & Input Shaping Utilities
+ *
+ * Implements the Nordic UART Service (NUS) binary protocol used by the
+ * Team14 ESP32 Mecanum firmware, along with deadzone and exponential curve
+ * shaping for 1D sliders, 2D radial joysticks, and accelerometer tilt input.
+ */
+(() => {
+  'use strict';
+
+  // ==================== BLE GATT Constants (Nordic UART Service) ====================
+  const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+  const CHAR_RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // Write: Host -> ESP32
+  const CHAR_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // Notify: ESP32 -> Host
+
+  // ==================== Binary Packet Headers ====================
+  const PKT_BATTERY = 0xBB; // [0xBB, pct (uint8), voltsX10 (uint8), isHolding (uint8)]
+  const PKT_CONTROL = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (uint8)]
+
+  // ==================== Control Timing Constants ====================
+  const LOOP_MS      = 33;  // ~30 Hz control loop tick
+  const HEARTBEAT_MS = 150; // Keep-alive resend interval (ESP32 failsafe is 400 ms)
+  const GYRO_TAU_MS  = 160; // Exponential low-pass filter time constant for tilt
+
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+  /**
+   * Apply a 1D deadzone and blended quadratic/linear response curve for sliders.
+   * @param {number} value - Normalized input in [-1, 1].
+   * @param {number} [deadzone=0.08] - Deadzone threshold in [0, 1).
+   * @returns {number} Integer command in [-100, 100].
+   */
+  function shapeAxis(value, deadzone = 0.08) {
+    const abs = Math.abs(value);
+    if (abs < deadzone) return 0;
+    const norm = clamp((abs - deadzone) / (1 - deadzone), 0, 1);
+    return Math.round(Math.sign(value) * (0.7 * norm * norm + 0.3 * norm) * 100);
+  }
+
+  /**
+   * Apply a 2D radial deadzone and response curve to preserve true 360-degree angles.
+   * @param {number} nx - Normalized horizontal input in [-1, 1].
+   * @param {number} ny - Normalized vertical input in [-1, 1].
+   * @param {number} [deadzone=0.08] - Radial deadzone threshold in [0, 1).
+   * @returns {{ x: number, y: number }} Integer commands in [-100, 100].
+   */
+  function shapeJoystick(nx, ny, deadzone = 0.08) {
+    const mag = Math.hypot(nx, ny);
+    if (mag < deadzone) return { x: 0, y: 0 };
+    const norm = clamp((mag - deadzone) / (1 - deadzone), 0, 1);
+    const curved = 0.7 * norm * norm + 0.3 * norm;
+    return {
+      x: Math.round((nx / mag) * curved * 100),
+      y: Math.round((ny / mag) * curved * 100)
+    };
+  }
+
+  /**
+   * Convert gravity acceleration component (m/s^2) to tilt angle in degrees.
+   * @param {number} accel - Gravity acceleration component in m/s^2.
+   * @returns {number} Tilt angle in [-90, 90] degrees.
+   */
+  function accelToDeg(accel) {
+    return Math.asin(clamp(accel / 9.81, -1, 1)) * (180 / Math.PI);
+  }
+
+  /**
+   * Shape tilt delta degrees with deadzone and smooth acceleration curve.
+   * @param {number} deltaDeg - Relative tilt angle from zero reference.
+   * @param {number} [deadzoneDeg=8] - Tilt deadzone in degrees.
+   * @param {number} [maxDeg=32] - Tilt angle for full 100% output.
+   * @returns {number} Integer command in [-100, 100].
+   */
+  function shapeGyroDeg(deltaDeg, deadzoneDeg = 8, maxDeg = 32) {
+    const abs = Math.abs(deltaDeg);
+    if (abs <= deadzoneDeg) return 0;
+    const norm = clamp((abs - deadzoneDeg) / (maxDeg - deadzoneDeg), 0, 1);
+    return Math.round(Math.sign(deltaDeg) * (0.75 * norm * norm + 0.25 * norm) * 100);
+  }
+
+  /**
+   * Encode controller state into a 5-byte binary packet: [0xCC, x, y, r, flags].
+   * @param {{ x: number, y: number, r: number, fire: boolean, defend: boolean }} state
+   * @returns {Uint8Array}
+   */
+  function encodeControlPacket(state) {
+    const buf = new Uint8Array(5);
+    const view = new DataView(buf.buffer);
+    buf[0] = PKT_CONTROL;
+    view.setInt8(1, clamp(Math.round(state.x), -100, 100));
+    view.setInt8(2, clamp(Math.round(state.y), -100, 100));
+    view.setInt8(3, clamp(Math.round(state.r), -100, 100));
+    buf[4] = (state.fire ? 1 : 0) | (state.defend ? 2 : 0);
+    return buf;
+  }
+
+  /**
+   * Decode a 12V battery telemetry notification packet: [0xBB, pct, voltsX10, isHolding].
+   * @param {DataView} dataView - Raw GATT notification DataView.
+   * @returns {{ pct: number, volts: string, isHolding: boolean, level: 'ok'|'warn'|'low' } | null}
+   */
+  function decodeBatteryTelemetry(dataView) {
+    if (!dataView || dataView.byteLength < 3 || dataView.getUint8(0) !== PKT_BATTERY) {
+      return null;
+    }
+    const pct = clamp(dataView.getUint8(1), 0, 100);
+    const volts = (dataView.getUint8(2) / 10).toFixed(1);
+    const isHolding = dataView.byteLength >= 4 && dataView.getUint8(3) === 1;
+    const level = pct <= 20 ? 'low' : pct <= 45 ? 'warn' : 'ok';
+    return { pct, volts, isHolding, level };
+  }
+
+  window.MecanumProtocol = Object.freeze({
+    SERVICE_UUID,
+    CHAR_RX_UUID,
+    CHAR_TX_UUID,
+    PKT_BATTERY,
+    PKT_CONTROL,
+    LOOP_MS,
+    HEARTBEAT_MS,
+    GYRO_TAU_MS,
+    clamp,
+    shapeAxis,
+    shapeJoystick,
+    accelToDeg,
+    shapeGyroDeg,
+    encodeControlPacket,
+    decodeBatteryTelemetry
+  });
+})();
