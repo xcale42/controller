@@ -14,8 +14,15 @@
   const CHAR_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // Notify: ESP32 -> Host
 
   // ==================== Binary Packet Headers ====================
-  const PKT_BATTERY = 0xBB; // [0xBB, pct (uint8), voltsX10 (uint8), isHolding (uint8)]
-  const PKT_CONTROL = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (uint8)]
+  const PKT_BATTERY = 0xBB; // [0xBB, pct (uint8), voltsX10 (uint8), isHolding (uint8), pwmFreqDiv10 (uint8)]
+  const PKT_CONTROL = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (bits0-1: actions, bits2-7: maxPwm)]
+
+  // ==================== Dynamic PWM Ceiling Constants ====================
+  const PWM_LIMIT_MIN     = 110;
+  const PWM_LIMIT_MAX     = 200;
+  const PWM_LIMIT_DEFAULT = 150;
+  const PWM_LIMIT_STEP    = 10;
+  const PWM_PRESETS       = Object.freeze([120, 150, 180, 200]);
 
   // ==================== Control Timing Constants ====================
   const LOOP_MS      = 33;  // ~30 Hz control loop tick
@@ -122,7 +129,9 @@
 
   /**
    * Encode controller state into a 5-byte binary packet: [0xCC, x, y, r, flags].
-   * @param {{ x: number, y: number, r: number, fire: boolean, defend: boolean }} state
+   * Bits 0-1 carry FIRE/DEFEND; bits 2-7 carry encoded maxPwm = 100 + code * 2
+   * (backwards-compatible with legacy 5-byte receivers that ignore upper bits).
+   * @param {{ x: number, y: number, r: number, fire: boolean, defend: boolean, maxPwm?: number }} state
    * @returns {Uint8Array}
    */
   function encodeControlPacket(state) {
@@ -132,14 +141,21 @@
     view.setInt8(1, clamp(Math.round(state.x), -100, 100));
     view.setInt8(2, clamp(Math.round(state.y), -100, 100));
     view.setInt8(3, clamp(Math.round(state.r), -100, 100));
-    buf[4] = (state.fire ? 1 : 0) | (state.defend ? 2 : 0);
+    const maxPwm = clamp(
+      Math.round(state.maxPwm === undefined ? PWM_LIMIT_DEFAULT : state.maxPwm),
+      PWM_LIMIT_MIN,
+      PWM_LIMIT_MAX
+    );
+    const pwmCode = clamp(Math.round((maxPwm - 100) / 2), 1, 63);
+    buf[4] = (state.fire ? 1 : 0) | (state.defend ? 2 : 0) | (pwmCode << 2);
     return buf;
   }
 
   /**
-   * Decode a 12V battery telemetry notification packet: [0xBB, pct, voltsX10, isHolding].
+   * Decode a 12V battery & PWM telemetry packet:
+   * [0xBB, pct, voltsX10, isHolding?, pwmFreqDiv10?].
    * @param {DataView} dataView - Raw GATT notification DataView.
-   * @returns {{ pct: number, volts: string, isHolding: boolean, level: 'ok'|'warn'|'low' } | null}
+   * @returns {{ pct: number, volts: string, isHolding: boolean, level: 'ok'|'warn'|'low', pwmFreqHz: number | null } | null}
    */
   function decodeBatteryTelemetry(dataView) {
     if (!dataView || dataView.byteLength < 3 || dataView.getUint8(0) !== PKT_BATTERY) {
@@ -148,8 +164,9 @@
     const pct = clamp(dataView.getUint8(1), 0, 100);
     const volts = (dataView.getUint8(2) / 10).toFixed(1);
     const isHolding = dataView.byteLength >= 4 && dataView.getUint8(3) === 1;
+    const pwmFreqHz = dataView.byteLength >= 5 ? dataView.getUint8(4) * 10 : null;
     const level = pct <= 20 ? 'low' : pct <= 45 ? 'warn' : 'ok';
-    return { pct, volts, isHolding, level };
+    return { pct, volts, isHolding, level, pwmFreqHz };
   }
 
   window.MecanumProtocol = Object.freeze({
@@ -158,6 +175,11 @@
     CHAR_TX_UUID,
     PKT_BATTERY,
     PKT_CONTROL,
+    PWM_LIMIT_MIN,
+    PWM_LIMIT_MAX,
+    PWM_LIMIT_DEFAULT,
+    PWM_LIMIT_STEP,
+    PWM_PRESETS,
     LOOP_MS,
     HEARTBEAT_MS,
     GYRO_TAU_MS,

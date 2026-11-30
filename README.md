@@ -12,7 +12,8 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 - **Dual Drive Layouts + Desktop Keyboard**
   - **Slider Mode:** Independent vertical Throttle (`Y`), horizontal Strafe (`X`), and Rotation (`R`) tracks with deadzone and blended quadratic/linear response curves.
   - **360° Joystick Mode:** Radial omnidirectional joystick (`X` / `Y`) paired with an independent Rotation (`R`) slider.
-  - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, and `Shift` to hold `DEFEND`.
+  - **Dynamic PWM Ceiling (`110`–`200`):** Top-bar `− / PWM / +` stepper and one-tap gear presets (`120 / 150 / 180 / 200`), synced live over BLE with L298N-tuned dynamic PWM frequency telemetry (`1000 → 500 → 250 → 100 Hz`).
+  - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, `Shift` to hold `DEFEND`, `1`–`4` for PWM presets, and `-`/`=` (or `[`/`]`) for `±10` PWM adjustment.
 - **Gyroscope Tilt Steering** — Decoupled `atan2` accelerometer tilt control (`Y` throttle and `R` rotation) with low-pass filtering, iOS/Android axis normalization, one-tap **ZERO** recalibration, and automatic screen orientation handling.
 - **Action Controls** — `FIRE` (toggle) and `DEFEND` (momentary hold) flags packed directly into the control frame.
 - **12V Battery Telemetry** — Real-time percentage and voltage badge (`ok`, `warn`, `low`) with visual dimming during ESP32 voltage hold/rebound periods.
@@ -38,9 +39,9 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 | `1` | `int8` | Strafe `X` (`-100` to `100`) |
 | `2` | `int8` | Throttle `Y` (`-100` to `100`) |
 | `3` | `int8` | Rotate `R` (`-100` to `100`) |
-| `4` | `uint8` | Action bitmask: `bit 0 = FIRE`, `bit 1 = DEFEND` |
+| `4` | `uint8` | Bitmask: `bit 0 = FIRE`, `bit 1 = DEFEND`, `bits 2..7 = maxPwm` (`0` = default `150`; `1..63` = `100 + code × 2`, clamped `110`–`200`) |
 
-### Battery Telemetry Packet (`ESP32 -> Host`, 3–4 bytes)
+### Battery & PWM Telemetry Packet (`ESP32 -> Host`, 3–5 bytes)
 
 | Byte | Type | Description |
 | :--- | :--- | :--- |
@@ -48,6 +49,7 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 | `1` | `uint8` | Battery percentage (`0`–`100`) |
 | `2` | `uint8` | Pack voltage × 10 (e.g., `124` -> `12.4V`) |
 | `3` | `uint8` | *(Optional)* `1` when ESP32 is holding voltage during load rebound |
+| `4` | `uint8` | *(Optional)* Active dynamic PWM frequency ÷ 10 (e.g., `100` -> `1000 Hz`, `10` -> `100 Hz`) |
 
 ---
 

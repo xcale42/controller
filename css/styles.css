@@ -115,6 +115,43 @@ button:disabled {
   pointer-events: none;
 }
 
+/* ==================== Dynamic PWM Ceiling Control ==================== */
+.pwm-ctrl {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  background: #000000;
+}
+
+.pwm-ctrl button {
+  border: none;
+  border-radius: 0;
+  padding: 6px 8px;
+}
+
+.pwm-step {
+  min-width: 26px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.pwm-val {
+  border-left: 1px solid var(--border) !important;
+  border-right: 1px solid var(--border) !important;
+  font-variant-numeric: tabular-nums;
+  min-width: 72px;
+}
+
+.pwm-val.pwm-low {
+  color: var(--muted);
+}
+
+.pwm-val.pwm-high {
+  color: var(--status-connecting);
+}
+
 /* ==================== Battery Telemetry Badge ==================== */
 .badge {
   font-size: 12px;

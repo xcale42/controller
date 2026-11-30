@@ -18,6 +18,11 @@
         <span id="batBadge" class="badge" aria-live="polite">12V: --% (--.-V)</span>
       </div>
       <div class="group">
+        <div class="pwm-ctrl" role="group" aria-label="Max PWM ceiling">
+          <button id="pwmDownBtn" class="pwm-step" type="button" aria-label="Decrease max PWM">&minus;</button>
+          <button id="pwmPresetBtn" class="pwm-val" type="button" title="Cycle PWM gears (120 / 150 / 180 / 200)">PWM: 150</button>
+          <button id="pwmUpBtn" class="pwm-step" type="button" aria-label="Increase max PWM">+</button>
+        </div>
         <button id="modeBtn" type="button">MODE: SLIDER</button>
         <button id="gyroBtn" type="button">GYRO: OFF</button>
         <button id="rezeroBtn" class="hidden" type="button">ZERO</button>

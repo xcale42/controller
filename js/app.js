@@ -13,6 +13,11 @@
     SERVICE_UUID,
     CHAR_RX_UUID,
     CHAR_TX_UUID,
+    PWM_LIMIT_MIN,
+    PWM_LIMIT_MAX,
+    PWM_LIMIT_DEFAULT,
+    PWM_LIMIT_STEP,
+    PWM_PRESETS,
     LOOP_MS,
     HEARTBEAT_MS,
     GYRO_TAU_MS,
@@ -32,12 +37,14 @@
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   // ==================== Application State ====================
-  const state = { x: 0, y: 0, r: 0, fire: false, defend: false };
+  const state = { x: 0, y: 0, r: 0, fire: false, defend: false, maxPwm: PWM_LIMIT_DEFAULT };
 
   let device = null;
   let rxChar = null;
   let txChar = null;
   let wakeLock = null;
+  let connectedName = '';
+  let livePwmFreqHz = null;
 
   let isConnecting = false;
   let isWriting = false;
@@ -52,11 +59,14 @@
   const pressedKeys = new Set();
 
   // ==================== DOM References ====================
-  const connectBtn  = document.getElementById('connectBtn');
-  const statusBadge = document.getElementById('statusBadge');
-  const statusText  = document.getElementById('statusText');
-  const batBadge    = document.getElementById('batBadge');
-  const modeBtn     = document.getElementById('modeBtn');
+  const connectBtn   = document.getElementById('connectBtn');
+  const statusBadge  = document.getElementById('statusBadge');
+  const statusText   = document.getElementById('statusText');
+  const batBadge     = document.getElementById('batBadge');
+  const pwmDownBtn   = document.getElementById('pwmDownBtn');
+  const pwmPresetBtn = document.getElementById('pwmPresetBtn');
+  const pwmUpBtn     = document.getElementById('pwmUpBtn');
+  const modeBtn      = document.getElementById('modeBtn');
   const gyroBtn     = document.getElementById('gyroBtn');
   const rezeroBtn   = document.getElementById('rezeroBtn');
   const fsBtn       = document.getElementById('fsBtn');
@@ -131,6 +141,11 @@
 
     batBadge.textContent = `12V: ${telemetry.pct}% (${telemetry.volts}V)`;
     batBadge.className = `badge ${telemetry.level}${telemetry.isHolding ? ' holding' : ''}`;
+
+    if (telemetry.pwmFreqHz !== null && telemetry.pwmFreqHz > 0) {
+      livePwmFreqHz = telemetry.pwmFreqHz;
+      if (rxChar) renderConnectedStatus();
+    }
   }
 
   function resetBatteryBadge() {
@@ -353,6 +368,13 @@
     statusBadge.className = `conn-status ${stateClass}`;
   }
 
+  function renderConnectedStatus() {
+    const parts = ['CONNECTED'];
+    if (connectedName) parts.push(connectedName);
+    if (livePwmFreqHz) parts.push(`${livePwmFreqHz}Hz`);
+    setStatus(parts.join(' · '), 'connected');
+  }
+
   function onTxNotify(event) {
     updateBatteryBadge(event.target.value);
   }
@@ -371,10 +393,11 @@
 
       rxChar = nextRx;
       txChar = nextTx;
+      connectedName = bleDevice.name || '';
+      livePwmFreqHz = null;
       lastPacketKey = '';
 
-      const label = bleDevice.name ? `CONNECTED · ${bleDevice.name}` : 'CONNECTED';
-      setStatus(label, 'connected');
+      renderConnectedStatus();
       connectBtn.textContent = 'DISCONNECT';
       connectBtn.classList.remove('primary');
       connectBtn.classList.add('danger');
@@ -393,6 +416,8 @@
   function onDisconnected() {
     rxChar = null;
     txChar = null;
+    connectedName = '';
+    livePwmFreqHz = null;
     isWriting = false;
     pendingBytes = null;
     lastPacketKey = '';
@@ -610,7 +635,39 @@
 
   setupHoldButton(defendBtn, 'defend', syncDefendBtn);
 
-  // ==================== Desktop Keyboard Controls (WASD / Arrows + Q/E + F + Shift) ====================
+  // ==================== Dynamic PWM Ceiling Controls ====================
+  function syncPwmUi() {
+    pwmPresetBtn.textContent = `PWM: ${state.maxPwm}`;
+    pwmPresetBtn.classList.toggle('pwm-low', state.maxPwm <= 120);
+    pwmPresetBtn.classList.toggle('pwm-high', state.maxPwm >= 180);
+    pwmDownBtn.disabled = state.maxPwm <= PWM_LIMIT_MIN;
+    pwmUpBtn.disabled = state.maxPwm >= PWM_LIMIT_MAX;
+  }
+
+  function setMaxPwm(nextValue) {
+    const clamped = clamp(Math.round(nextValue), PWM_LIMIT_MIN, PWM_LIMIT_MAX);
+    if (clamped === state.maxPwm) return;
+    state.maxPwm = clamped;
+    syncPwmUi();
+    flushControlPacket(true);
+  }
+
+  pwmDownBtn.addEventListener('click', () => {
+    setMaxPwm(state.maxPwm - PWM_LIMIT_STEP);
+  });
+
+  pwmUpBtn.addEventListener('click', () => {
+    setMaxPwm(state.maxPwm + PWM_LIMIT_STEP);
+  });
+
+  pwmPresetBtn.addEventListener('click', () => {
+    const next = PWM_PRESETS.find((val) => val > state.maxPwm);
+    setMaxPwm(next !== undefined ? next : PWM_PRESETS[0]);
+  });
+
+  syncPwmUi();
+
+  // ==================== Desktop Keyboard Controls (WASD / Arrows + Q/E + F + Shift + PWM) ====================
   const MOVE_KEY_CODES = new Set([
     'KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE',
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'
@@ -650,6 +707,21 @@
       syncDefendBtn();
       flushControlPacket(true);
       return;
+    }
+
+    if (!e.repeat) {
+      if (e.code === 'Digit1') { setMaxPwm(PWM_PRESETS[0]); return; }
+      if (e.code === 'Digit2') { setMaxPwm(PWM_PRESETS[1]); return; }
+      if (e.code === 'Digit3') { setMaxPwm(PWM_PRESETS[2]); return; }
+      if (e.code === 'Digit4') { setMaxPwm(PWM_PRESETS[3]); return; }
+      if (e.code === 'Minus' || e.code === 'BracketLeft') {
+        setMaxPwm(state.maxPwm - PWM_LIMIT_STEP);
+        return;
+      }
+      if (e.code === 'Equal' || e.code === 'BracketRight') {
+        setMaxPwm(state.maxPwm + PWM_LIMIT_STEP);
+        return;
+      }
     }
 
     if (MOVE_KEY_CODES.has(e.code)) {
