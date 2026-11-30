@@ -44,7 +44,6 @@
   let txChar = null;
   let wakeLock = null;
   let connectedName = '';
-  let livePwmFreqHz = null;
 
   let isConnecting = false;
   let isWriting = false;
@@ -139,17 +138,12 @@
     const telemetry = decodeBatteryTelemetry(dataView);
     if (!telemetry) return;
 
-    batBadge.textContent = `12V: ${telemetry.pct}% (${telemetry.volts}V)`;
+    batBadge.textContent = `3S: ${telemetry.pct}% (${telemetry.volts}V)`;
     batBadge.className = `badge ${telemetry.level}${telemetry.isHolding ? ' holding' : ''}`;
-
-    if (telemetry.pwmFreqHz !== null && telemetry.pwmFreqHz > 0) {
-      livePwmFreqHz = telemetry.pwmFreqHz;
-      if (rxChar) renderConnectedStatus();
-    }
   }
 
   function resetBatteryBadge() {
-    batBadge.textContent = '12V: --% (--.-V)';
+    batBadge.textContent = '3S: --% (--.-V)';
     batBadge.className = 'badge';
   }
 
@@ -369,10 +363,8 @@
   }
 
   function renderConnectedStatus() {
-    const parts = ['CONNECTED'];
-    if (connectedName) parts.push(connectedName);
-    if (livePwmFreqHz) parts.push(`${livePwmFreqHz}Hz`);
-    setStatus(parts.join(' · '), 'connected');
+    const label = connectedName ? `CONNECTED · ${connectedName}` : 'CONNECTED';
+    setStatus(label, 'connected');
   }
 
   function onTxNotify(event) {
@@ -394,7 +386,6 @@
       rxChar = nextRx;
       txChar = nextTx;
       connectedName = bleDevice.name || '';
-      livePwmFreqHz = null;
       lastPacketKey = '';
 
       renderConnectedStatus();
@@ -417,7 +408,6 @@
     rxChar = null;
     txChar = null;
     connectedName = '';
-    livePwmFreqHz = null;
     isWriting = false;
     pendingBytes = null;
     lastPacketKey = '';
@@ -638,7 +628,7 @@
   // ==================== Dynamic PWM Ceiling Controls ====================
   function syncPwmUi() {
     pwmPresetBtn.textContent = `PWM: ${state.maxPwm}`;
-    pwmPresetBtn.classList.toggle('pwm-low', state.maxPwm <= 120);
+    pwmPresetBtn.classList.toggle('pwm-low', state.maxPwm <= 100);
     pwmPresetBtn.classList.toggle('pwm-high', state.maxPwm >= 180);
     pwmDownBtn.disabled = state.maxPwm <= PWM_LIMIT_MIN;
     pwmUpBtn.disabled = state.maxPwm >= PWM_LIMIT_MAX;
