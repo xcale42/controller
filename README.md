@@ -1,6 +1,6 @@
 # Team14 Mecanum BLE Controller
 
-A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an ESP32-based Mecanum-wheel robot. Designed for low-latency landscape mobile operation and desktop browsers with full multi-touch pointer capture, gyroscope tilt steering, and live 12V battery telemetry.
+A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an ESP32-based Mecanum-wheel robot. Designed for low-latency landscape mobile operation and desktop browsers with full multi-touch pointer capture, gyroscope tilt steering, dynamic PWM limit control, and dedicated emergency stop (`E-STOP`).
 
 **Live App:** https://xcale42.github.io/controller/
 
@@ -13,10 +13,10 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
   - **Slider Mode:** Independent vertical Throttle (`Y`), horizontal Strafe (`X`), and Rotation (`R`) tracks with deadzone and blended quadratic/linear response curves.
   - **360° Joystick Mode:** Radial omnidirectional joystick (`X` / `Y`) paired with an independent Rotation (`R`) slider.
   - **Dynamic PWM Ceiling (`80`–`200`):** Top-bar `− / PWM / +` stepper and one-tap gear presets (`100 / 150 / 180 / 200`), synced live over BLE (tuned for `minPwm ≈ 50` on 1.5 kHz ESP32 LEDC).
-  - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, `Shift` to hold `DEFEND`, `1`–`4` for PWM presets, and `-`/`=` (or `[`/`]`) for `±10` PWM adjustment.
+  - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, `Shift` to hold `DEFEND`, `Space` / `Esc` for `E-STOP`, `1`–`4` for PWM presets, and `-`/`=` (or `[`/`]`) for `±10` PWM adjustment.
 - **Gyroscope Tilt Steering** — Decoupled `atan2` accelerometer tilt control (`Y` throttle and `R` rotation) with low-pass filtering, iOS/Android axis normalization, one-tap **ZERO** recalibration, and automatic screen orientation handling.
-- **Action Controls** — `FIRE` (toggle) and `DEFEND` (momentary hold) flags packed directly into the control frame.
-- **3S 18650 Battery & Multi-Channel Telemetry** — Real-time percentage and voltage badge (`ok`, `warn`, `low`) with visual dimming during ESP32 voltage hold/rebound periods, live Wi-Fi / MQTT status, and two-way sync for `FIRE` / `DEFEND` states triggered over MQTT, HTTP Web, or generic BLE text.
+- **Action Controls & Dedicated E-STOP** — `FIRE` (toggle), `DEFEND` (momentary hold), and **`E-STOP`** (bypasses ramp, locks 500 ms hard brake, and immediately cuts `FIRE` & `DEFEND`, distinct from normal joystick-release coast stop).
+- **Multi-Channel Status Sync** — Live Wi-Fi / MQTT / E-STOP status pill and two-way sync for `FIRE` / `DEFEND` states triggered over MQTT, HTTP Web, or generic BLE text.
 - **Built-in Safety Failsafes** — Automatically disables gyro, zeroes all axes, clears held keys/pointers, and releases action flags on tab switch (`visibilitychange`), window blur, page hide, lost pointer capture, or BLE disconnect; acquires Screen Wake Lock while connected.
 
 ---
@@ -41,15 +41,16 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 | `3` | `int8` | Rotate `R` (`-100` to `100`) |
 | `4` | `uint8` | Bitmask: `bit 0 = FIRE`, `bit 1 = DEFEND`, `bits 2..7 = maxPwm` (`0` = default `150`; `1..63` = `78 + code × 2`, clamped `80`–`200`) |
 
-### Battery & IoT Telemetry Packet (`ESP32 -> Host`, 3–5 bytes)
+### Emergency Stop Frame (`Host -> ESP32`, 5 bytes ASCII)
+
+Sending ASCII `ESTOP` (`0x45 0x53 0x54 0x4F 0x50`) triggers an immediate hard-brake E-STOP (bypasses ramp, 500 ms dynamic brake, turns off `FIRE` & `DEFEND`).
+
+### Status Telemetry Packet (`ESP32 -> Host`, 2 bytes)
 
 | Byte | Type | Description |
 | :--- | :--- | :--- |
-| `0` | `uint8` | Header `0xBB` (`PKT_BATTERY`) |
-| `1` | `uint8` | Battery percentage (`0`–`100`) |
-| `2` | `uint8` | Pack voltage × 10 (e.g., `124` -> `12.4V`) |
-| `3` | `uint8` | *(Optional)* `1` when ESP32 is holding voltage during load rebound |
-| `4` | `uint8` | *(Optional)* State bitmask: `bit 0 = Wi-Fi`, `bit 1 = MQTT`, `bit 2 = DEFEND active`, `bit 3 = FIRE active` |
+| `0` | `uint8` | Header `0xBB` (`PKT_STATUS`) |
+| `1` | `uint8` | State bitmask: `bit 0 = Wi-Fi`, `bit 1 = MQTT`, `bit 2 = DEFEND active`, `bit 3 = FIRE active`, `bit 4 = E-STOP braking` |
 
 ---
 

@@ -28,7 +28,8 @@
     computeTiltAngles,
     shapeGyroDeg,
     encodeControlPacket,
-    decodeBatteryTelemetry
+    encodeEstopCommand,
+    decodeStatusTelemetry
   } = window.MecanumProtocol;
 
   // Apple WebKit (iOS / iPadOS / Bluefy) reports accelerationIncludingGravity
@@ -47,6 +48,7 @@
   let wifiConnected = null;
   let mqttConnected = null;
   let remoteDefendActive = false;
+  let estopActive = false;
   let lastLocalFireMs = 0;
 
   let isConnecting = false;
@@ -65,7 +67,6 @@
   const connectBtn   = document.getElementById('connectBtn');
   const statusBadge  = document.getElementById('statusBadge');
   const statusText   = document.getElementById('statusText');
-  const batBadge     = document.getElementById('batBadge');
   const pwmDownBtn   = document.getElementById('pwmDownBtn');
   const pwmPresetBtn = document.getElementById('pwmPresetBtn');
   const pwmUpBtn     = document.getElementById('pwmUpBtn');
@@ -89,6 +90,7 @@
 
   const fireBtn   = document.getElementById('fireBtn');
   const defendBtn = document.getElementById('defendBtn');
+  const estopBtn  = document.getElementById('estopBtn');
 
   // ==================== Fullscreen Toggle ====================
   function getFullscreenEl() {
@@ -138,34 +140,24 @@
     return { maxRx: maxR, maxRy: maxR };
   }
 
-  function updateBatteryBadge(dataView) {
-    const telemetry = decodeBatteryTelemetry(dataView);
+  function updateStatusTelemetry(dataView) {
+    const telemetry = decodeStatusTelemetry(dataView);
     if (!telemetry) return;
 
-    batBadge.textContent = `3S: ${telemetry.pct}% (${telemetry.volts}V)`;
-    batBadge.className = `badge ${telemetry.level}${telemetry.isHolding ? ' holding' : ''}`;
+    wifiConnected = telemetry.wifiConnected;
+    mqttConnected = telemetry.mqttConnected;
+    remoteDefendActive = telemetry.defendActive;
+    estopActive = telemetry.estopActive;
+    syncDefendBtn();
+    syncEstopBtn();
 
-    if (telemetry.mqttConnected !== null) {
-      wifiConnected = telemetry.wifiConnected;
-      mqttConnected = telemetry.mqttConnected;
-      remoteDefendActive = Boolean(telemetry.defendActive);
-      syncDefendBtn();
-
-      // Sync FIRE toggle with remote MQTT / HTTP / BLE-text changes while ignoring
-      // brief echo window right after a local button toggle.
-      if (telemetry.fireActive !== null &&
-          performance.now() - lastLocalFireMs > 300 &&
-          state.fire !== telemetry.fireActive) {
-        state.fire = telemetry.fireActive;
-        syncFireBtn();
-      }
-      if (rxChar) renderConnectedStatus();
+    // Sync FIRE toggle with remote MQTT / HTTP / BLE-text changes while ignoring
+    // brief echo window right after a local button toggle or E-STOP.
+    if (performance.now() - lastLocalFireMs > 300 && state.fire !== telemetry.fireActive) {
+      state.fire = telemetry.fireActive;
+      syncFireBtn();
     }
-  }
-
-  function resetBatteryBadge() {
-    batBadge.textContent = '3S: --% (--.-V)';
-    batBadge.className = 'badge';
+    if (rxChar) renderConnectedStatus();
   }
 
   // ==================== BLE Write Queue & 30 Hz Control Loop ====================
@@ -242,6 +234,10 @@
     defendBtn.classList.toggle('pressed', active);
     defendBtn.setAttribute('aria-pressed', String(active));
     defendBtn.textContent = (remoteDefendActive && !state.defend) ? 'EXT: ON' : 'DEFEND';
+  }
+
+  function syncEstopBtn() {
+    estopBtn.classList.toggle('pressed', estopActive);
   }
 
   function syncDriveVisuals(x, y, r) {
@@ -344,8 +340,8 @@
     syncGyroVisuals(state.r, state.y);
   }
 
-  // ==================== Safety Failsafes ====================
-  function resetAllControls() {
+  // ==================== Safety Failsafes & E-STOP ====================
+  function resetAllControls(sendStopFrame = true) {
     pressedKeys.clear();
     disableGyro(false);
     controlResets.forEach((reset) => reset());
@@ -366,7 +362,25 @@
     syncFireBtn();
     syncDefendBtn();
 
-    return flushControlPacket(true);
+    return sendStopFrame ? flushControlPacket(true) : null;
+  }
+
+  function triggerEstop() {
+    resetAllControls(false);
+    estopActive = true;
+    syncEstopBtn();
+    if (rxChar) {
+      pendingBytes = null;
+      lastPacketKey = encodeControlPacket(state).join(',');
+      lastSentMs = performance.now();
+      enqueueWrite(encodeEstopCommand());
+      renderConnectedStatus();
+    } else {
+      setTimeout(() => {
+        estopActive = false;
+        syncEstopBtn();
+      }, 300);
+    }
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -396,11 +410,12 @@
     } else if (wifiConnected === false) {
       parts.push('NO MQTT');
     }
+    if (estopActive) parts.push('E-STOP');
     setStatus(parts.join(' · '), 'connected');
   }
 
   function onTxNotify(event) {
-    updateBatteryBadge(event.target.value);
+    updateStatusTelemetry(event.target.value);
   }
 
   async function connectGatt(bleDevice) {
@@ -421,6 +436,8 @@
       wifiConnected = null;
       mqttConnected = null;
       remoteDefendActive = false;
+      estopActive = false;
+      syncEstopBtn();
       lastPacketKey = '';
 
       renderConnectedStatus();
@@ -446,12 +463,13 @@
     wifiConnected = null;
     mqttConnected = null;
     remoteDefendActive = false;
+    estopActive = false;
     isWriting = false;
     pendingBytes = null;
     lastPacketKey = '';
 
-    resetAllControls();
-    resetBatteryBadge();
+    resetAllControls(false);
+    syncEstopBtn();
     releaseWakeLock();
 
     setStatus('DISCONNECTED', 'disconnected');
@@ -664,6 +682,11 @@
 
   setupHoldButton(defendBtn, 'defend', syncDefendBtn);
 
+  estopBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    triggerEstop();
+  });
+
   // ==================== Dynamic PWM Ceiling Controls ====================
   function syncPwmUi() {
     pwmPresetBtn.textContent = `PWM: ${state.maxPwm}`;
@@ -722,6 +745,12 @@
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+
+    if ((e.code === 'Space' || e.code === 'Escape') && !e.repeat) {
+      e.preventDefault();
+      triggerEstop();
+      return;
+    }
 
     if (e.code === 'KeyF' && !e.repeat) {
       e.preventDefault();

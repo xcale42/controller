@@ -152,41 +152,6 @@ button:disabled {
   color: var(--status-connecting);
 }
 
-/* ==================== Battery Telemetry Badge ==================== */
-.badge {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 8px;
-  border-radius: 7px;
-  background: #000000;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  transition: border-color 0.25s ease, color 0.25s ease, opacity 0.25s ease;
-}
-
-.badge.ok {
-  color: #ffffff;
-  border-color: #ffffff;
-}
-
-.badge.warn {
-  color: var(--status-connecting);
-  border-color: var(--status-connecting);
-}
-
-.badge.low {
-  color: var(--status-disconnected);
-  border-color: var(--status-disconnected);
-  border-style: dashed;
-}
-
-/* Dim battery badge while ESP32 reports voltage hold/rebound without hiding warn/low colors */
-#batBadge.holding {
-  opacity: 0.65;
-}
-
 /* ==================== Connection Status Pill ==================== */
 .control-area {
   flex: 1 1 auto;
@@ -326,14 +291,14 @@ button:disabled {
 .actions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   justify-content: center;
 }
 
 .act-btn {
   width: clamp(82px, 15vw, 108px);
-  height: clamp(46px, 17dvh, 60px);
+  height: clamp(38px, 14dvh, 52px);
   border-radius: 10px;
   font-size: 13px;
   font-weight: 800;
@@ -349,6 +314,20 @@ button:disabled {
   background: #ffffff;
   color: #000000;
   border-color: #ffffff;
+  transform: scale(0.96);
+}
+
+.estop-btn {
+  background: #1a0505;
+  color: var(--status-disconnected);
+  border-color: var(--status-disconnected);
+}
+
+.estop-btn.pressed,
+.estop-btn:active {
+  background: var(--status-disconnected);
+  color: #ffffff;
+  border-color: var(--status-disconnected);
   transform: scale(0.96);
 }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="description" content="Web Bluetooth (BLE) mobile and desktop controller for the Team14 ESP32 Mecanum-wheel robot with dual slider/360° joystick modes, gyroscope steering, and live 12V battery telemetry." />
+  <meta name="description" content="Web Bluetooth (BLE) mobile and desktop controller for the Team14 ESP32 Mecanum-wheel robot with dual slider/360° joystick modes, gyroscope steering, dynamic PWM limit, and dedicated E-STOP." />
   <meta name="theme-color" content="#000000" />
   <title>Team14 Mecanum Controller</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ccircle cx='32' cy='32' r='18' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='6' fill='%23fff'/%3E%3C/svg%3E" />
@@ -11,11 +11,10 @@
 </head>
 <body>
   <div class="app">
-    <!-- Top Control & Telemetry Bar -->
+    <!-- Top Control Bar -->
     <header class="topbar">
       <div class="group">
         <button id="connectBtn" class="primary" type="button">CONNECT</button>
-        <span id="batBadge" class="badge" aria-live="polite">3S: --% (--.-V)</span>
       </div>
       <div class="group">
         <div class="pwm-ctrl" role="group" aria-label="Max PWM ceiling">
@@ -56,10 +55,11 @@
           </div>
         </div>
 
-        <!-- Center Zone: Action Triggers (Fire: Toggle | Defend: Momentary Hold) -->
+        <!-- Center Zone: Action Triggers (Fire: Toggle | Defend: Hold | E-STOP: Immediate Hard Brake) -->
         <div class="actions">
           <button id="fireBtn" class="act-btn" type="button" aria-pressed="false">FIRE</button>
           <button id="defendBtn" class="act-btn" type="button" aria-pressed="false">DEFEND</button>
+          <button id="estopBtn" class="act-btn estop-btn" type="button">E-STOP</button>
         </div>
 
         <!-- Right Zone: Strafe Slider (Slider Mode) + Rotation Slider (Always Active) -->
