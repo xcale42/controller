@@ -16,7 +16,7 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
   - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, `Shift` to hold `DEFEND`, `1`–`4` for PWM presets, and `-`/`=` (or `[`/`]`) for `±10` PWM adjustment.
 - **Gyroscope Tilt Steering** — Decoupled `atan2` accelerometer tilt control (`Y` throttle and `R` rotation) with low-pass filtering, iOS/Android axis normalization, one-tap **ZERO** recalibration, and automatic screen orientation handling.
 - **Action Controls** — `FIRE` (toggle) and `DEFEND` (momentary hold) flags packed directly into the control frame.
-- **3S 18650 Battery & IoT Telemetry** — Real-time percentage and voltage badge (`ok`, `warn`, `low`) with visual dimming during ESP32 voltage hold/rebound periods, plus live Wi-Fi / MQTT connection status and remote MQTT defense (`MQTT ON`) indication.
+- **3S 18650 Battery & Multi-Channel Telemetry** — Real-time percentage and voltage badge (`ok`, `warn`, `low`) with visual dimming during ESP32 voltage hold/rebound periods, live Wi-Fi / MQTT status, and two-way sync for `FIRE` / `DEFEND` states triggered over MQTT, HTTP Web, or generic BLE text.
 - **Built-in Safety Failsafes** — Automatically disables gyro, zeroes all axes, clears held keys/pointers, and releases action flags on tab switch (`visibilitychange`), window blur, page hide, lost pointer capture, or BLE disconnect; acquires Screen Wake Lock while connected.
 
 ---
@@ -49,7 +49,7 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
 | `1` | `uint8` | Battery percentage (`0`–`100`) |
 | `2` | `uint8` | Pack voltage × 10 (e.g., `124` -> `12.4V`) |
 | `3` | `uint8` | *(Optional)* `1` when ESP32 is holding voltage during load rebound |
-| `4` | `uint8` | *(Optional)* IoT bitmask: `bit 0 = Wi-Fi`, `bit 1 = MQTT`, `bit 2 = MQTT defense active` |
+| `4` | `uint8` | *(Optional)* State bitmask: `bit 0 = Wi-Fi`, `bit 1 = MQTT`, `bit 2 = DEFEND active`, `bit 3 = FIRE active` |
 
 ---
 

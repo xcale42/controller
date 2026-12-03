@@ -152,9 +152,9 @@
   }
 
   /**
-   * Decode a 3S 18650 battery & IoT telemetry packet:
-   * [0xBB, pct, voltsX10, isHolding?, iotFlags?].
-   * iotFlags: bit 0 = Wi-Fi connected, bit 1 = MQTT connected, bit 2 = MQTT defense active.
+   * Decode a 3S 18650 battery & live robot state telemetry packet:
+   * [0xBB, pct, voltsX10, isHolding?, stateFlags?].
+   * stateFlags: bit 0 = Wi-Fi, bit 1 = MQTT, bit 2 = DEFEND active, bit 3 = FIRE active.
    * @param {DataView} dataView - Raw GATT notification DataView.
    * @returns {{
    *   pct: number,
@@ -163,7 +163,8 @@
    *   level: 'ok'|'warn'|'low',
    *   wifiConnected: boolean | null,
    *   mqttConnected: boolean | null,
-   *   mqttDefense: boolean | null
+   *   defendActive: boolean | null,
+   *   fireActive: boolean | null
    * } | null}
    */
   function decodeBatteryTelemetry(dataView) {
@@ -173,12 +174,13 @@
     const pct = clamp(dataView.getUint8(1), 0, 100);
     const volts = (dataView.getUint8(2) / 10).toFixed(1);
     const isHolding = dataView.byteLength >= 4 && dataView.getUint8(3) === 1;
-    const iotFlags = dataView.byteLength >= 5 ? dataView.getUint8(4) : null;
-    const wifiConnected = iotFlags !== null ? (iotFlags & 0x01) !== 0 : null;
-    const mqttConnected = iotFlags !== null ? (iotFlags & 0x02) !== 0 : null;
-    const mqttDefense = iotFlags !== null ? (iotFlags & 0x04) !== 0 : null;
+    const stateFlags = dataView.byteLength >= 5 ? dataView.getUint8(4) : null;
+    const wifiConnected = stateFlags !== null ? (stateFlags & 0x01) !== 0 : null;
+    const mqttConnected = stateFlags !== null ? (stateFlags & 0x02) !== 0 : null;
+    const defendActive = stateFlags !== null ? (stateFlags & 0x04) !== 0 : null;
+    const fireActive = stateFlags !== null ? (stateFlags & 0x08) !== 0 : null;
     const level = pct <= 20 ? 'low' : pct <= 45 ? 'warn' : 'ok';
-    return { pct, volts, isHolding, level, wifiConnected, mqttConnected, mqttDefense };
+    return { pct, volts, isHolding, level, wifiConnected, mqttConnected, defendActive, fireActive };
   }
 
   window.MecanumProtocol = Object.freeze({

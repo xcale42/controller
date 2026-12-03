@@ -46,7 +46,8 @@
   let connectedName = '';
   let wifiConnected = null;
   let mqttConnected = null;
-  let mqttDefenseActive = false;
+  let remoteDefendActive = false;
+  let lastLocalFireMs = 0;
 
   let isConnecting = false;
   let isWriting = false;
@@ -147,8 +148,17 @@
     if (telemetry.mqttConnected !== null) {
       wifiConnected = telemetry.wifiConnected;
       mqttConnected = telemetry.mqttConnected;
-      mqttDefenseActive = Boolean(telemetry.mqttDefense);
+      remoteDefendActive = Boolean(telemetry.defendActive);
       syncDefendBtn();
+
+      // Sync FIRE toggle with remote MQTT / HTTP / BLE-text changes while ignoring
+      // brief echo window right after a local button toggle.
+      if (telemetry.fireActive !== null &&
+          performance.now() - lastLocalFireMs > 300 &&
+          state.fire !== telemetry.fireActive) {
+        state.fire = telemetry.fireActive;
+        syncFireBtn();
+      }
       if (rxChar) renderConnectedStatus();
     }
   }
@@ -228,10 +238,10 @@
   }
 
   function syncDefendBtn() {
-    const active = state.defend || mqttDefenseActive;
+    const active = state.defend || remoteDefendActive;
     defendBtn.classList.toggle('pressed', active);
     defendBtn.setAttribute('aria-pressed', String(active));
-    defendBtn.textContent = (mqttDefenseActive && !state.defend) ? 'MQTT ON' : 'DEFEND';
+    defendBtn.textContent = (remoteDefendActive && !state.defend) ? 'EXT: ON' : 'DEFEND';
   }
 
   function syncDriveVisuals(x, y, r) {
@@ -343,6 +353,7 @@
     state.x = 0;
     state.y = 0;
     state.r = 0;
+    lastLocalFireMs = performance.now();
     state.fire = false;
     state.defend = false;
 
@@ -409,7 +420,7 @@
       connectedName = bleDevice.name || '';
       wifiConnected = null;
       mqttConnected = null;
-      mqttDefenseActive = false;
+      remoteDefendActive = false;
       lastPacketKey = '';
 
       renderConnectedStatus();
@@ -434,7 +445,7 @@
     connectedName = '';
     wifiConnected = null;
     mqttConnected = null;
-    mqttDefenseActive = false;
+    remoteDefendActive = false;
     isWriting = false;
     pendingBytes = null;
     lastPacketKey = '';
@@ -606,6 +617,7 @@
   // ==================== Action Buttons (Fire: Toggle | Defend: Hold) ====================
   fireBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    lastLocalFireMs = performance.now();
     state.fire = !state.fire;
     syncFireBtn();
     flushControlPacket(true);
@@ -713,6 +725,7 @@
 
     if (e.code === 'KeyF' && !e.repeat) {
       e.preventDefault();
+      lastLocalFireMs = performance.now();
       state.fire = !state.fire;
       syncFireBtn();
       flushControlPacket(true);
