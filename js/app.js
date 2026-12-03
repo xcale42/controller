@@ -44,6 +44,9 @@
   let txChar = null;
   let wakeLock = null;
   let connectedName = '';
+  let wifiConnected = null;
+  let mqttConnected = null;
+  let mqttDefenseActive = false;
 
   let isConnecting = false;
   let isWriting = false;
@@ -140,6 +143,14 @@
 
     batBadge.textContent = `3S: ${telemetry.pct}% (${telemetry.volts}V)`;
     batBadge.className = `badge ${telemetry.level}${telemetry.isHolding ? ' holding' : ''}`;
+
+    if (telemetry.mqttConnected !== null) {
+      wifiConnected = telemetry.wifiConnected;
+      mqttConnected = telemetry.mqttConnected;
+      mqttDefenseActive = Boolean(telemetry.mqttDefense);
+      syncDefendBtn();
+      if (rxChar) renderConnectedStatus();
+    }
   }
 
   function resetBatteryBadge() {
@@ -217,8 +228,10 @@
   }
 
   function syncDefendBtn() {
-    defendBtn.classList.toggle('pressed', state.defend);
-    defendBtn.setAttribute('aria-pressed', String(state.defend));
+    const active = state.defend || mqttDefenseActive;
+    defendBtn.classList.toggle('pressed', active);
+    defendBtn.setAttribute('aria-pressed', String(active));
+    defendBtn.textContent = (mqttDefenseActive && !state.defend) ? 'MQTT ON' : 'DEFEND';
   }
 
   function syncDriveVisuals(x, y, r) {
@@ -363,8 +376,16 @@
   }
 
   function renderConnectedStatus() {
-    const label = connectedName ? `CONNECTED · ${connectedName}` : 'CONNECTED';
-    setStatus(label, 'connected');
+    const parts = ['CONNECTED'];
+    if (connectedName) parts.push(connectedName);
+    if (mqttConnected === true) {
+      parts.push('MQTT');
+    } else if (wifiConnected === true) {
+      parts.push('WIFI');
+    } else if (wifiConnected === false) {
+      parts.push('NO MQTT');
+    }
+    setStatus(parts.join(' · '), 'connected');
   }
 
   function onTxNotify(event) {
@@ -386,6 +407,9 @@
       rxChar = nextRx;
       txChar = nextTx;
       connectedName = bleDevice.name || '';
+      wifiConnected = null;
+      mqttConnected = null;
+      mqttDefenseActive = false;
       lastPacketKey = '';
 
       renderConnectedStatus();
@@ -408,6 +432,9 @@
     rxChar = null;
     txChar = null;
     connectedName = '';
+    wifiConnected = null;
+    mqttConnected = null;
+    mqttDefenseActive = false;
     isWriting = false;
     pendingBytes = null;
     lastPacketKey = '';

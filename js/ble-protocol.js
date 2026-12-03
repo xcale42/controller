@@ -14,7 +14,7 @@
   const CHAR_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // Notify: ESP32 -> Host
 
   // ==================== Binary Packet Headers ====================
-  const PKT_BATTERY = 0xBB; // [0xBB, pct (uint8), voltsX10 (uint8), isHolding (uint8)]
+  const PKT_BATTERY = 0xBB; // [0xBB, pct (uint8), voltsX10 (uint8), isHolding (uint8), iotFlags (uint8)]
   const PKT_CONTROL = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (bits0-1: actions, bits2-7: maxPwm)]
 
   // ==================== Dynamic PWM Ceiling Constants ====================
@@ -152,9 +152,19 @@
   }
 
   /**
-   * Decode a 3S 18650 battery telemetry packet: [0xBB, pct, voltsX10, isHolding?].
+   * Decode a 3S 18650 battery & IoT telemetry packet:
+   * [0xBB, pct, voltsX10, isHolding?, iotFlags?].
+   * iotFlags: bit 0 = Wi-Fi connected, bit 1 = MQTT connected, bit 2 = MQTT defense active.
    * @param {DataView} dataView - Raw GATT notification DataView.
-   * @returns {{ pct: number, volts: string, isHolding: boolean, level: 'ok'|'warn'|'low' } | null}
+   * @returns {{
+   *   pct: number,
+   *   volts: string,
+   *   isHolding: boolean,
+   *   level: 'ok'|'warn'|'low',
+   *   wifiConnected: boolean | null,
+   *   mqttConnected: boolean | null,
+   *   mqttDefense: boolean | null
+   * } | null}
    */
   function decodeBatteryTelemetry(dataView) {
     if (!dataView || dataView.byteLength < 3 || dataView.getUint8(0) !== PKT_BATTERY) {
@@ -163,8 +173,12 @@
     const pct = clamp(dataView.getUint8(1), 0, 100);
     const volts = (dataView.getUint8(2) / 10).toFixed(1);
     const isHolding = dataView.byteLength >= 4 && dataView.getUint8(3) === 1;
+    const iotFlags = dataView.byteLength >= 5 ? dataView.getUint8(4) : null;
+    const wifiConnected = iotFlags !== null ? (iotFlags & 0x01) !== 0 : null;
+    const mqttConnected = iotFlags !== null ? (iotFlags & 0x02) !== 0 : null;
+    const mqttDefense = iotFlags !== null ? (iotFlags & 0x04) !== 0 : null;
     const level = pct <= 20 ? 'low' : pct <= 45 ? 'warn' : 'ok';
-    return { pct, volts, isHolding, level };
+    return { pct, volts, isHolding, level, wifiConnected, mqttConnected, mqttDefense };
   }
 
   window.MecanumProtocol = Object.freeze({
