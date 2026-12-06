@@ -16,6 +16,7 @@ A lightweight, zero-dependency **Web Bluetooth (BLE)** controller built for an E
   - **Desktop Keyboard:** `W`/`S`/`A`/`D` (or Arrow keys) for Throttle & Strafe, `Q`/`E` for Rotate, `F` to toggle `FIRE`, `Shift` to hold `DEFEND`, `Space` / `Esc` for `E-STOP`, `1`–`4` for PWM presets, and `-`/`=` (or `[`/`]`) for `±10` PWM adjustment.
 - **Gyroscope Tilt Steering** — Decoupled `atan2` accelerometer tilt control (`Y` throttle and `R` rotation) with low-pass filtering, iOS/Android axis normalization, one-tap **ZERO** recalibration, and automatic screen orientation handling.
 - **Action Controls & Dedicated E-STOP** — `FIRE` (toggle), `DEFEND` (momentary hold), and **`E-STOP`** (bypasses ramp, locks 500 ms hard brake, and immediately cuts `FIRE` & `DEFEND`, distinct from normal joystick-release coast stop).
+- **Live 4-Wheel Calibration & Flash Persistence (`TUNE`)** — Adjust per-wheel `gain` (`50%`–`130%`) and `minPwm` (`0`–`120`) live over BLE, apply 1-tap orthogonal straight/strafe drift trim, run timed straight/strafe/rotate test bursts with automatic stop, and persist settings to ESP32 NVS Flash (`Preferences`).
 - **Multi-Channel Status Sync** — Live Wi-Fi / MQTT / E-STOP status pill and two-way sync for `FIRE` / `DEFEND` states triggered over MQTT, HTTP Web, or generic BLE text.
 - **Built-in Safety Failsafes** — Automatically disables gyro, zeroes all axes, clears held keys/pointers, and releases action flags on tab switch (`visibilitychange`), window blur, page hide, lost pointer capture, or BLE disconnect; acquires Screen Wake Lock while connected.
 
@@ -51,6 +52,24 @@ Sending ASCII `ESTOP` (`0x45 0x53 0x54 0x4F 0x50`) triggers an immediate hard-br
 | :--- | :--- | :--- |
 | `0` | `uint8` | Header `0xBB` (`PKT_STATUS`) |
 | `1` | `uint8` | State bitmask: `bit 0 = Wi-Fi`, `bit 1 = MQTT`, `bit 2 = DEFEND active`, `bit 3 = FIRE active`, `bit 4 = E-STOP braking` |
+
+### 4-Wheel Calibration Write Packet (`Host -> ESP32`, 10 bytes)
+
+| Byte | Type | Description |
+| :--- | :--- | :--- |
+| `0` | `uint8` | Header `0xCD` (`PKT_CALIB_SET`) |
+| `1` | `uint8` | Action: `0 = live preview`, `1 = apply & save to Flash`, `2 = reset defaults & save`, `3 = request sync` |
+| `2..5` | `uint8[4]` | Per-wheel gain % (`50`–`130` -> `0.50`–`1.30`) in order `[FL, FR, RL, RR]` |
+| `6..9` | `uint8[4]` | Per-wheel `minPwm` (`0`–`120`) in order `[FL, FR, RL, RR]` |
+
+### 4-Wheel Calibration Sync Packet (`ESP32 -> Host`, 10 bytes)
+
+| Byte | Type | Description |
+| :--- | :--- | :--- |
+| `0` | `uint8` | Header `0xBC` (`PKT_CALIB_INFO`) |
+| `1` | `uint8` | Flags: `bit 0 = stored in Flash`, `bit 1 = just-saved ACK` |
+| `2..5` | `uint8[4]` | Current per-wheel gain % `[FL, FR, RL, RR]` |
+| `6..9` | `uint8[4]` | Current per-wheel `minPwm` `[FL, FR, RL, RR]` |
 
 ---
 

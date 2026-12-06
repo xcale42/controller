@@ -13,6 +13,16 @@
     SERVICE_UUID,
     CHAR_RX_UUID,
     CHAR_TX_UUID,
+    PKT_STATUS,
+    PKT_CALIB_INFO,
+    WHEEL_KEYS,
+    CALIB_ACTION,
+    CALIB_GAIN_MIN,
+    CALIB_GAIN_MAX,
+    CALIB_GAIN_DEFAULT,
+    CALIB_MINPWM_MIN,
+    CALIB_MINPWM_MAX,
+    CALIB_MINPWM_DEFAULT,
     PWM_LIMIT_MIN,
     PWM_LIMIT_MAX,
     PWM_LIMIT_DEFAULT,
@@ -29,7 +39,9 @@
     shapeGyroDeg,
     encodeControlPacket,
     encodeEstopCommand,
-    decodeStatusTelemetry
+    decodeStatusTelemetry,
+    encodeCalibPacket,
+    decodeCalibTelemetry
   } = window.MecanumProtocol;
 
   // Apple WebKit (iOS / iPadOS / Bluefy) reports accelerationIncludingGravity
@@ -53,12 +65,33 @@
 
   let isConnecting = false;
   let isWriting = false;
-  let pendingBytes = null;
+  let pendingDriveBytes = null;
+  const priorityQueue = [];
   let lastPacketKey = '';
   let lastSentMs = 0;
 
   let joyMode = false;
   let gyroEnabled = false;
+  let calModalOpen = false;
+  let calibSyncState = 'offline';
+  let testSpeed = 75;
+  let testDurMs = 1500;
+  let activeTest = null;
+
+  const calibState = {
+    gain: {
+      fl: CALIB_GAIN_DEFAULT,
+      fr: CALIB_GAIN_DEFAULT,
+      rl: CALIB_GAIN_DEFAULT,
+      rr: CALIB_GAIN_DEFAULT
+    },
+    minPwm: {
+      fl: CALIB_MINPWM_DEFAULT,
+      fr: CALIB_MINPWM_DEFAULT,
+      rl: CALIB_MINPWM_DEFAULT,
+      rr: CALIB_MINPWM_DEFAULT
+    }
+  };
 
   const controlResets = [];
   const pressedKeys = new Set();
@@ -73,7 +106,24 @@
   const modeBtn      = document.getElementById('modeBtn');
   const gyroBtn     = document.getElementById('gyroBtn');
   const rezeroBtn   = document.getElementById('rezeroBtn');
+  const tuneBtn     = document.getElementById('tuneBtn');
   const fsBtn       = document.getElementById('fsBtn');
+
+  const calModal       = document.getElementById('calModal');
+  const calSyncBadge   = document.getElementById('calSyncBadge');
+  const calCloseBtn    = document.getElementById('calCloseBtn');
+  const calTestStatus  = document.getElementById('calTestStatus');
+  const calTestStopBtn = document.getElementById('calTestStopBtn');
+  const calEstopBtn    = document.getElementById('calEstopBtn');
+  const calSyncBtn     = document.getElementById('calSyncBtn');
+  const calResetBtn    = document.getElementById('calResetBtn');
+  const calSaveBtn     = document.getElementById('calSaveBtn');
+  const calSliders     = Array.from(document.querySelectorAll('.cal-slider'));
+  const calStepBtns    = Array.from(document.querySelectorAll('.cal-step'));
+  const quickTrimBtns  = Array.from(document.querySelectorAll('[data-trim]'));
+  const testRunBtns    = Array.from(document.querySelectorAll('.test-run-btn'));
+  const testSpdBtns    = Array.from(document.querySelectorAll('[data-test-spd]'));
+  const testDurBtns    = Array.from(document.querySelectorAll('[data-test-dur]'));
 
   const leftSliderWrap = document.getElementById('leftSliderWrap');
   const strafeWrap     = document.getElementById('strafeWrap');
@@ -161,32 +211,58 @@
   }
 
   // ==================== BLE Write Queue & 30 Hz Control Loop ====================
-  async function enqueueWrite(bytes) {
-    if (!rxChar) return;
-    if (isWriting) {
-      // Always coalesce queued writes to the latest control state to minimize latency.
-      pendingBytes = bytes;
+  async function pumpWriteQueue() {
+    if (!rxChar || isWriting) return;
+
+    let nextBytes = null;
+    let isDrive = false;
+    if (priorityQueue.length > 0) {
+      nextBytes = priorityQueue.shift().bytes;
+    } else if (pendingDriveBytes) {
+      nextBytes = pendingDriveBytes;
+      pendingDriveBytes = null;
+      isDrive = true;
+    } else {
       return;
     }
 
     isWriting = true;
     try {
       if (rxChar.writeValueWithoutResponse) {
-        await rxChar.writeValueWithoutResponse(bytes);
+        await rxChar.writeValueWithoutResponse(nextBytes);
       } else {
-        await rxChar.writeValue(bytes);
+        await rxChar.writeValue(nextBytes);
       }
     } catch {
-      // Invalidate cached key so the very next 33 ms loop tick retries immediately.
-      lastPacketKey = '';
+      if (isDrive) {
+        // Invalidate cached key so the very next 33 ms loop tick retries immediately.
+        lastPacketKey = '';
+      }
     } finally {
       isWriting = false;
-      if (pendingBytes) {
-        const next = pendingBytes;
-        pendingBytes = null;
-        enqueueWrite(next);
+      if (priorityQueue.length > 0 || pendingDriveBytes) {
+        pumpWriteQueue();
       }
     }
+  }
+
+  function enqueueDriveWrite(bytes) {
+    if (!rxChar) return null;
+    pendingDriveBytes = bytes;
+    return pumpWriteQueue();
+  }
+
+  function enqueuePriorityWrite(bytes, coalesceKey = null) {
+    if (!rxChar) return null;
+    if (coalesceKey) {
+      const idx = priorityQueue.findIndex((item) => item.coalesceKey === coalesceKey);
+      if (idx >= 0) {
+        priorityQueue[idx].bytes = bytes;
+        return pumpWriteQueue();
+      }
+    }
+    priorityQueue.push({ bytes, coalesceKey });
+    return pumpWriteQueue();
   }
 
   function flushControlPacket(force = false) {
@@ -197,7 +273,7 @@
     if (force || key !== lastPacketKey || now - lastSentMs >= HEARTBEAT_MS) {
       lastPacketKey = key;
       lastSentMs = now;
-      return enqueueWrite(pkt);
+      return enqueueDriveWrite(pkt);
     }
     return null;
   }
@@ -342,6 +418,7 @@
 
   // ==================== Safety Failsafes & E-STOP ====================
   function resetAllControls(sendStopFrame = true) {
+    stopTestRun(false);
     pressedKeys.clear();
     disableGyro(false);
     controlResets.forEach((reset) => reset());
@@ -370,10 +447,11 @@
     estopActive = true;
     syncEstopBtn();
     if (rxChar) {
-      pendingBytes = null;
+      priorityQueue.length = 0;
+      pendingDriveBytes = null;
       lastPacketKey = encodeControlPacket(state).join(',');
       lastSentMs = performance.now();
-      enqueueWrite(encodeEstopCommand());
+      enqueuePriorityWrite(encodeEstopCommand());
       renderConnectedStatus();
     } else {
       setTimeout(() => {
@@ -415,7 +493,14 @@
   }
 
   function onTxNotify(event) {
-    updateStatusTelemetry(event.target.value);
+    const dv = event.target.value;
+    if (!dv || dv.byteLength < 2) return;
+    const hdr = dv.getUint8(0);
+    if (hdr === PKT_STATUS) {
+      updateStatusTelemetry(dv);
+    } else if (hdr === PKT_CALIB_INFO) {
+      updateCalibTelemetry(dv);
+    }
   }
 
   async function connectGatt(bleDevice) {
@@ -437,7 +522,9 @@
       mqttConnected = null;
       remoteDefendActive = false;
       estopActive = false;
+      calibSyncState = 'syncing';
       syncEstopBtn();
+      syncCalibUi();
       lastPacketKey = '';
 
       renderConnectedStatus();
@@ -446,6 +533,7 @@
       connectBtn.classList.add('danger');
       acquireWakeLock();
       flushControlPacket(true);
+      enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.GET, calibState));
     } catch (err) {
       rxChar = null;
       txChar = null;
@@ -464,12 +552,15 @@
     mqttConnected = null;
     remoteDefendActive = false;
     estopActive = false;
+    calibSyncState = 'offline';
     isWriting = false;
-    pendingBytes = null;
+    pendingDriveBytes = null;
+    priorityQueue.length = 0;
     lastPacketKey = '';
 
     resetAllControls(false);
     syncEstopBtn();
+    syncCalibUi();
     releaseWakeLock();
 
     setStatus('DISCONNECTED', 'disconnected');
@@ -752,6 +843,8 @@
       return;
     }
 
+    if (calModalOpen) return;
+
     if (e.code === 'KeyF' && !e.repeat) {
       e.preventDefault();
       lastLocalFireMs = performance.now();
@@ -880,6 +973,267 @@
     setGyroTouchDisabled(true);
     flushControlPacket(true);
   });
+
+  // ==================== 4-Wheel Calibration Modal & Timed Test Runner ====================
+  const TEST_VECTORS = Object.freeze({
+    fwd:   { x:  0, y:  1, r:  0, label: '↑ 直線前' },
+    bwd:   { x:  0, y: -1, r:  0, label: '↓ 直線後' },
+    left:  { x: -1, y:  0, r:  0, label: '← 平移左' },
+    right: { x:  1, y:  0, r:  0, label: '→ 平移右' },
+    ccw:   { x:  0, y:  0, r: -1, label: '↺ 原地左' },
+    cw:    { x:  0, y:  0, r:  1, label: '↻ 原地右' }
+  });
+
+  function syncCalibUi() {
+    const connected = Boolean(rxChar);
+    WHEEL_KEYS.forEach((w) => {
+      const gVal = calibState.gain[w];
+      const mVal = calibState.minPwm[w];
+      const gSlider = calModal.querySelector(`.cal-slider[data-wheel="${w}"][data-field="gain"]`);
+      const mSlider = calModal.querySelector(`.cal-slider[data-wheel="${w}"][data-field="minPwm"]`);
+      const gText = calModal.querySelector(`[data-val="${w}-gain"]`);
+      const mText = calModal.querySelector(`[data-val="${w}-minPwm"]`);
+      if (gSlider) gSlider.value = String(gVal);
+      if (mSlider) mSlider.value = String(mVal);
+      if (gText) gText.textContent = (gVal / 100).toFixed(2);
+      if (mText) mText.textContent = String(mVal);
+    });
+
+    if (!connected) {
+      calSyncBadge.textContent = 'OFFLINE';
+      calSyncBadge.className = 'cal-badge offline';
+    } else if (calibSyncState === 'saved') {
+      calSyncBadge.textContent = 'SAVED TO FLASH ✓';
+      calSyncBadge.className = 'cal-badge saved';
+    } else if (calibSyncState === 'saving') {
+      calSyncBadge.textContent = 'SAVING...';
+      calSyncBadge.className = 'cal-badge unsaved';
+    } else if (calibSyncState === 'unsaved') {
+      calSyncBadge.textContent = 'LIVE (UNSAVED)';
+      calSyncBadge.className = 'cal-badge unsaved';
+    } else if (calibSyncState === 'syncing') {
+      calSyncBadge.textContent = 'SYNCING...';
+      calSyncBadge.className = 'cal-badge';
+    } else {
+      calSyncBadge.textContent = 'SYNCED';
+      calSyncBadge.className = 'cal-badge saved';
+    }
+
+    calSyncBtn.disabled = !connected;
+    calResetBtn.disabled = !connected;
+    calSaveBtn.disabled = !connected;
+    calTestStopBtn.disabled = !connected && !activeTest;
+    testRunBtns.forEach((btn) => {
+      btn.disabled = !connected;
+    });
+  }
+
+  function updateCalibTelemetry(dataView) {
+    const cal = decodeCalibTelemetry(dataView);
+    if (!cal) return;
+    WHEEL_KEYS.forEach((w) => {
+      calibState.gain[w] = cal.gain[w];
+      calibState.minPwm[w] = cal.minPwm[w];
+    });
+    if (cal.savedAck) {
+      calibSyncState = 'saved';
+    } else {
+      calibSyncState = cal.inFlash ? 'saved' : 'synced';
+    }
+    syncCalibUi();
+  }
+
+  function pushLiveCalib() {
+    if (rxChar) {
+      calibSyncState = 'unsaved';
+      enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.LIVE, calibState), 'cal-live');
+    }
+    syncCalibUi();
+  }
+
+  function adjustWheelField(wheel, field, nextVal) {
+    if (field === 'gain') {
+      calibState.gain[wheel] = clamp(Math.round(nextVal), CALIB_GAIN_MIN, CALIB_GAIN_MAX);
+    } else if (field === 'minPwm') {
+      calibState.minPwm[wheel] = clamp(Math.round(nextVal), CALIB_MINPWM_MIN, CALIB_MINPWM_MAX);
+    }
+    pushLiveCalib();
+  }
+
+  function stopTestRun(flush = true) {
+    const wasRunning = Boolean(activeTest);
+    if (activeTest) {
+      clearTimeout(activeTest.timerId);
+      clearInterval(activeTest.tickId);
+      activeTest = null;
+    }
+    testRunBtns.forEach((btn) => btn.classList.remove('running'));
+    calTestStatus.textContent = 'READY';
+    calTestStatus.classList.remove('running');
+    if (wasRunning) {
+      state.x = 0;
+      state.y = 0;
+      state.r = 0;
+      syncDriveVisuals(0, 0, 0);
+      if (flush) flushControlPacket(true);
+    }
+  }
+
+  function startTestRun(testKey) {
+    const vec = TEST_VECTORS[testKey];
+    if (!vec || !rxChar) return;
+
+    stopTestRun(false);
+    disableGyro(false);
+    pressedKeys.clear();
+    controlResets.forEach((reset) => reset());
+
+    state.x = Math.round(vec.x * testSpeed);
+    state.y = Math.round(vec.y * testSpeed);
+    state.r = Math.round(vec.r * testSpeed);
+    syncDriveVisuals(state.x, state.y, state.r);
+    flushControlPacket(true);
+
+    const endMs = performance.now() + testDurMs;
+    testRunBtns.forEach((btn) => {
+      btn.classList.toggle('running', btn.dataset.test === testKey);
+    });
+
+    const renderCountdown = () => {
+      const remSec = Math.max(0, (endMs - performance.now()) / 1000);
+      calTestStatus.textContent = `${vec.label} · ${remSec.toFixed(1)}s`;
+      calTestStatus.classList.add('running');
+    };
+    renderCountdown();
+
+    const tickId = setInterval(renderCountdown, 50);
+    const timerId = setTimeout(() => {
+      stopTestRun(true);
+    }, testDurMs);
+
+    activeTest = { key: testKey, label: vec.label, endMs, timerId, tickId };
+  }
+
+  function openCalModal() {
+    resetAllControls(true);
+    calModalOpen = true;
+    calModal.classList.remove('hidden');
+    tuneBtn.classList.add('active');
+    if (rxChar && calibSyncState === 'offline') {
+      calibSyncState = 'syncing';
+      enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.GET, calibState));
+    }
+    syncCalibUi();
+  }
+
+  function closeCalModal() {
+    stopTestRun(true);
+    calModalOpen = false;
+    calModal.classList.add('hidden');
+    tuneBtn.classList.remove('active');
+  }
+
+  tuneBtn.addEventListener('click', () => {
+    if (calModalOpen) closeCalModal();
+    else openCalModal();
+  });
+
+  calCloseBtn.addEventListener('click', closeCalModal);
+  calModal.addEventListener('click', (e) => {
+    if (e.target === calModal) closeCalModal();
+  });
+
+  calSliders.forEach((slider) => {
+    slider.addEventListener('input', () => {
+      adjustWheelField(slider.dataset.wheel, slider.dataset.field, Number(slider.value));
+    });
+  });
+
+  calStepBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wheel = btn.dataset.wheel;
+      const field = btn.dataset.field;
+      const delta = Number(btn.dataset.delta);
+      const cur = field === 'gain' ? calibState.gain[wheel] : calibState.minPwm[wheel];
+      adjustWheelField(wheel, field, cur + delta);
+    });
+  });
+
+  quickTrimBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.trim;
+      const d = { fl: 0, fr: 0, rl: 0, rr: 0 };
+      if (mode === 'curve-left') {
+        d.fl = 1; d.rl = 1; d.fr = -1; d.rr = -1;
+      } else if (mode === 'curve-right') {
+        d.fl = -1; d.rl = -1; d.fr = 1; d.rr = 1;
+      } else if (mode === 'strafe-front') {
+        d.fl = -1; d.fr = -1; d.rl = 1; d.rr = 1;
+      } else if (mode === 'strafe-rear') {
+        d.fl = 1; d.fr = 1; d.rl = -1; d.rr = -1;
+      }
+      WHEEL_KEYS.forEach((w) => {
+        calibState.gain[w] = clamp(calibState.gain[w] + d[w], CALIB_GAIN_MIN, CALIB_GAIN_MAX);
+      });
+      pushLiveCalib();
+    });
+  });
+
+  testSpdBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      testSpeed = Number(btn.dataset.testSpd);
+      testSpdBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  testDurBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      testDurMs = Number(btn.dataset.testDur);
+      testDurBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    });
+  });
+
+  testRunBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      startTestRun(btn.dataset.test);
+    });
+  });
+
+  calTestStopBtn.addEventListener('click', () => {
+    stopTestRun(true);
+  });
+
+  calEstopBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    triggerEstop();
+  });
+
+  calSyncBtn.addEventListener('click', () => {
+    if (!rxChar) return;
+    calibSyncState = 'syncing';
+    syncCalibUi();
+    enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.GET, calibState));
+  });
+
+  calResetBtn.addEventListener('click', () => {
+    if (!rxChar) return;
+    WHEEL_KEYS.forEach((w) => {
+      calibState.gain[w] = CALIB_GAIN_DEFAULT;
+      calibState.minPwm[w] = CALIB_MINPWM_DEFAULT;
+    });
+    calibSyncState = 'saving';
+    syncCalibUi();
+    enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.RESET, calibState));
+  });
+
+  calSaveBtn.addEventListener('click', () => {
+    if (!rxChar) return;
+    calibSyncState = 'saving';
+    syncCalibUi();
+    enqueuePriorityWrite(encodeCalibPacket(CALIB_ACTION.SAVE, calibState));
+  });
+
+  syncCalibUi();
 
   // Check Web Bluetooth availability on startup.
   if (!navigator.bluetooth) {

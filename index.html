@@ -25,6 +25,7 @@
         <button id="modeBtn" type="button">MODE: SLIDER</button>
         <button id="gyroBtn" type="button">GYRO: OFF</button>
         <button id="rezeroBtn" class="hidden" type="button">ZERO</button>
+        <button id="tuneBtn" type="button">TUNE</button>
         <button id="fsBtn" type="button">FULL</button>
       </div>
     </header>
@@ -79,6 +80,156 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <!-- 4-Wheel Calibration & One-Tap Test Modal -->
+  <div id="calModal" class="cal-modal hidden" role="dialog" aria-modal="true" aria-labelledby="calTitle">
+    <div class="cal-panel">
+      <div class="cal-header">
+        <div class="cal-title-wrap">
+          <h2 id="calTitle" class="cal-title">4-WHEEL TUNE</h2>
+          <span id="calSyncBadge" class="cal-badge offline">OFFLINE</span>
+        </div>
+        <button id="calCloseBtn" type="button">CLOSE</button>
+      </div>
+
+      <div class="cal-grid">
+        <!-- Left Column: Physical 2x2 Wheel Gain & MinPWM Controls + Quick Drift Trim -->
+        <section class="cal-col">
+          <div class="wheel-grid">
+            <div class="wheel-card" data-wheel="fl">
+              <div class="wheel-head"><span>FL 前左</span><span class="wheel-pin">MOTOR B</span></div>
+              <div class="cal-row">
+                <span class="cal-lbl">GAIN</span>
+                <button class="cal-step" type="button" data-wheel="fl" data-field="gain" data-delta="-1">&minus;</button>
+                <input class="cal-slider" type="range" min="50" max="130" step="1" value="100" data-wheel="fl" data-field="gain" aria-label="FL Gain" />
+                <button class="cal-step" type="button" data-wheel="fl" data-field="gain" data-delta="1">+</button>
+                <span class="cal-val" data-val="fl-gain">1.00</span>
+              </div>
+              <div class="cal-row">
+                <span class="cal-lbl">MIN</span>
+                <button class="cal-step" type="button" data-wheel="fl" data-field="minPwm" data-delta="-2">&minus;</button>
+                <input class="cal-slider" type="range" min="0" max="120" step="2" value="50" data-wheel="fl" data-field="minPwm" aria-label="FL Min PWM" />
+                <button class="cal-step" type="button" data-wheel="fl" data-field="minPwm" data-delta="2">+</button>
+                <span class="cal-val" data-val="fl-minPwm">50</span>
+              </div>
+            </div>
+
+            <div class="wheel-card" data-wheel="fr">
+              <div class="wheel-head"><span>FR 前右</span><span class="wheel-pin">MOTOR A</span></div>
+              <div class="cal-row">
+                <span class="cal-lbl">GAIN</span>
+                <button class="cal-step" type="button" data-wheel="fr" data-field="gain" data-delta="-1">&minus;</button>
+                <input class="cal-slider" type="range" min="50" max="130" step="1" value="100" data-wheel="fr" data-field="gain" aria-label="FR Gain" />
+                <button class="cal-step" type="button" data-wheel="fr" data-field="gain" data-delta="1">+</button>
+                <span class="cal-val" data-val="fr-gain">1.00</span>
+              </div>
+              <div class="cal-row">
+                <span class="cal-lbl">MIN</span>
+                <button class="cal-step" type="button" data-wheel="fr" data-field="minPwm" data-delta="-2">&minus;</button>
+                <input class="cal-slider" type="range" min="0" max="120" step="2" value="50" data-wheel="fr" data-field="minPwm" aria-label="FR Min PWM" />
+                <button class="cal-step" type="button" data-wheel="fr" data-field="minPwm" data-delta="2">+</button>
+                <span class="cal-val" data-val="fr-minPwm">50</span>
+              </div>
+            </div>
+
+            <div class="wheel-card" data-wheel="rl">
+              <div class="wheel-head"><span>RL 後左</span><span class="wheel-pin">MOTOR C</span></div>
+              <div class="cal-row">
+                <span class="cal-lbl">GAIN</span>
+                <button class="cal-step" type="button" data-wheel="rl" data-field="gain" data-delta="-1">&minus;</button>
+                <input class="cal-slider" type="range" min="50" max="130" step="1" value="100" data-wheel="rl" data-field="gain" aria-label="RL Gain" />
+                <button class="cal-step" type="button" data-wheel="rl" data-field="gain" data-delta="1">+</button>
+                <span class="cal-val" data-val="rl-gain">1.00</span>
+              </div>
+              <div class="cal-row">
+                <span class="cal-lbl">MIN</span>
+                <button class="cal-step" type="button" data-wheel="rl" data-field="minPwm" data-delta="-2">&minus;</button>
+                <input class="cal-slider" type="range" min="0" max="120" step="2" value="50" data-wheel="rl" data-field="minPwm" aria-label="RL Min PWM" />
+                <button class="cal-step" type="button" data-wheel="rl" data-field="minPwm" data-delta="2">+</button>
+                <span class="cal-val" data-val="rl-minPwm">50</span>
+              </div>
+            </div>
+
+            <div class="wheel-card" data-wheel="rr">
+              <div class="wheel-head"><span>RR 後右</span><span class="wheel-pin">MOTOR D</span></div>
+              <div class="cal-row">
+                <span class="cal-lbl">GAIN</span>
+                <button class="cal-step" type="button" data-wheel="rr" data-field="gain" data-delta="-1">&minus;</button>
+                <input class="cal-slider" type="range" min="50" max="130" step="1" value="100" data-wheel="rr" data-field="gain" aria-label="RR Gain" />
+                <button class="cal-step" type="button" data-wheel="rr" data-field="gain" data-delta="1">+</button>
+                <span class="cal-val" data-val="rr-gain">1.00</span>
+              </div>
+              <div class="cal-row">
+                <span class="cal-lbl">MIN</span>
+                <button class="cal-step" type="button" data-wheel="rr" data-field="minPwm" data-delta="-2">&minus;</button>
+                <input class="cal-slider" type="range" min="0" max="120" step="2" value="50" data-wheel="rr" data-field="minPwm" aria-label="RR Min PWM" />
+                <button class="cal-step" type="button" data-wheel="rr" data-field="minPwm" data-delta="2">+</button>
+                <span class="cal-val" data-val="rr-minPwm">50</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="quick-trim">
+            <span class="cal-sec-lbl">快速偏航微調 (±1%)</span>
+            <div class="quick-trim-btns">
+              <button type="button" data-trim="curve-left" title="直行偏左：左輪 +1%、右輪 -1%">直行偏左修</button>
+              <button type="button" data-trim="curve-right" title="直行偏右：左輪 -1%、右輪 +1%">直行偏右修</button>
+              <button type="button" data-trim="strafe-front" title="平移甩頭（前輪過強）：前輪 -1%、後輪 +1%">平移前強修</button>
+              <button type="button" data-trim="strafe-rear" title="平移甩尾（後輪過強）：前輪 +1%、後輪 -1%">平移後強修</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: One-Tap Timed Straight/Strafe/Rotate Test + Flash Actions -->
+        <section class="cal-col cal-side">
+          <div class="cal-box">
+            <div class="cal-sec-row">
+              <span class="cal-sec-lbl">一鍵定時測試</span>
+              <span id="calTestStatus" class="cal-test-status">READY</span>
+            </div>
+
+            <div class="cal-opt-row">
+              <span class="cal-opt-lbl">速度</span>
+              <div class="pill-group" id="calSpdGroup">
+                <button type="button" data-test-spd="50">50%</button>
+                <button type="button" data-test-spd="75" class="active">75%</button>
+                <button type="button" data-test-spd="100">100%</button>
+              </div>
+              <span class="cal-opt-lbl">時間</span>
+              <div class="pill-group" id="calDurGroup">
+                <button type="button" data-test-dur="1000">1.0s</button>
+                <button type="button" data-test-dur="1500" class="active">1.5s</button>
+                <button type="button" data-test-dur="2500">2.5s</button>
+              </div>
+            </div>
+
+            <div class="test-btn-grid">
+              <button type="button" class="test-run-btn" data-test="fwd">&#8593; 直線前</button>
+              <button type="button" class="test-run-btn" data-test="bwd">&#8595; 直線後</button>
+              <button type="button" class="test-run-btn" data-test="left">&#8592; 平移左</button>
+              <button type="button" class="test-run-btn" data-test="right">&#8594; 平移右</button>
+              <button type="button" class="test-run-btn" data-test="ccw">&#8634; 原地左</button>
+              <button type="button" class="test-run-btn" data-test="cw">&#8635; 原地右</button>
+            </div>
+
+            <div class="cal-stop-row">
+              <button id="calTestStopBtn" type="button">■ 停止測試</button>
+              <button id="calEstopBtn" class="estop-inline" type="button">E-STOP</button>
+            </div>
+          </div>
+
+          <div class="cal-box cal-flash-box">
+            <span class="cal-sec-lbl">ESP32 FLASH 儲存（重開機自動載入）</span>
+            <div class="cal-flash-row">
+              <button id="calSyncBtn" type="button">SYNC</button>
+              <button id="calResetBtn" type="button">RESET</button>
+              <button id="calSaveBtn" class="primary" type="button">SAVE FLASH</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
   </div>
 
   <script src="./js/ble-protocol.js"></script>

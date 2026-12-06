@@ -14,8 +14,20 @@
   const CHAR_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // Notify: ESP32 -> Host
 
   // ==================== Binary Packet Headers ====================
-  const PKT_STATUS  = 0xBB; // [0xBB, stateFlags (uint8)] (bit0=wifi, bit1=mqtt, bit2=def, bit3=fire, bit4=estop)
-  const PKT_CONTROL = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (bits0-1: actions, bits2-7: maxPwm)]
+  const PKT_STATUS     = 0xBB; // [0xBB, stateFlags (uint8)] (bit0=wifi, bit1=mqtt, bit2=def, bit3=fire, bit4=estop)
+  const PKT_CALIB_INFO = 0xBC; // [0xBC, flags(bit0=inFlash,bit1=savedAck), gainFL..RR, minFL..RR]
+  const PKT_CONTROL    = 0xCC; // [0xCC, x (int8), y (int8), r (int8), flags (bits0-1: actions, bits2-7: maxPwm)]
+  const PKT_CALIB_SET  = 0xCD; // [0xCD, action(0=live,1=save,2=reset,3=get), gainFL..RR, minFL..RR]
+
+  // ==================== 4-Wheel Calibration Constants ====================
+  const WHEEL_KEYS           = Object.freeze(['fl', 'fr', 'rl', 'rr']);
+  const CALIB_ACTION         = Object.freeze({ LIVE: 0, SAVE: 1, RESET: 2, GET: 3 });
+  const CALIB_GAIN_MIN       = 50;
+  const CALIB_GAIN_MAX       = 130;
+  const CALIB_GAIN_DEFAULT   = 100;
+  const CALIB_MINPWM_MIN     = 0;
+  const CALIB_MINPWM_MAX     = 120;
+  const CALIB_MINPWM_DEFAULT = 50;
 
   // ==================== Dynamic PWM Ceiling Constants ====================
   const PWM_LIMIT_MIN     = 80;
@@ -190,12 +202,74 @@
     };
   }
 
+  /**
+   * Encode a 10-byte 4-wheel calibration write frame:
+   * [0xCD, action, gainFL, gainFR, gainRL, gainRR, minFL, minFR, minRL, minRR].
+   * @param {number} action - CALIB_ACTION (0=live, 1=save, 2=reset, 3=get).
+   * @param {{ gain: Record<string, number>, minPwm: Record<string, number> }} [calib]
+   * @returns {Uint8Array}
+   */
+  function encodeCalibPacket(action, calib) {
+    const buf = new Uint8Array(10);
+    buf[0] = PKT_CALIB_SET;
+    buf[1] = clamp(Math.round(action), 0, 3);
+    for (let i = 0; i < WHEEL_KEYS.length; i++) {
+      const k = WHEEL_KEYS[i];
+      const g = calib && calib.gain && calib.gain[k] !== undefined ? calib.gain[k] : CALIB_GAIN_DEFAULT;
+      const m = calib && calib.minPwm && calib.minPwm[k] !== undefined ? calib.minPwm[k] : CALIB_MINPWM_DEFAULT;
+      buf[2 + i] = clamp(Math.round(g), CALIB_GAIN_MIN, CALIB_GAIN_MAX);
+      buf[6 + i] = clamp(Math.round(m), CALIB_MINPWM_MIN, CALIB_MINPWM_MAX);
+    }
+    return buf;
+  }
+
+  /**
+   * Decode a 10-byte 4-wheel calibration telemetry frame:
+   * [0xBC, flags(bit0=inFlash, bit1=savedAck), gainFL..RR, minFL..RR].
+   * @param {DataView} dataView - Raw GATT notification DataView.
+   * @returns {{
+   *   inFlash: boolean,
+   *   savedAck: boolean,
+   *   gain: { fl: number, fr: number, rl: number, rr: number },
+   *   minPwm: { fl: number, fr: number, rl: number, rr: number }
+   * } | null}
+   */
+  function decodeCalibTelemetry(dataView) {
+    if (!dataView || dataView.byteLength < 10 || dataView.getUint8(0) !== PKT_CALIB_INFO) {
+      return null;
+    }
+    const flags = dataView.getUint8(1);
+    const gain = {};
+    const minPwm = {};
+    for (let i = 0; i < WHEEL_KEYS.length; i++) {
+      const k = WHEEL_KEYS[i];
+      gain[k] = clamp(dataView.getUint8(2 + i), CALIB_GAIN_MIN, CALIB_GAIN_MAX);
+      minPwm[k] = clamp(dataView.getUint8(6 + i), CALIB_MINPWM_MIN, CALIB_MINPWM_MAX);
+    }
+    return {
+      inFlash: (flags & 0x01) !== 0,
+      savedAck: (flags & 0x02) !== 0,
+      gain,
+      minPwm
+    };
+  }
+
   window.MecanumProtocol = Object.freeze({
     SERVICE_UUID,
     CHAR_RX_UUID,
     CHAR_TX_UUID,
     PKT_STATUS,
+    PKT_CALIB_INFO,
     PKT_CONTROL,
+    PKT_CALIB_SET,
+    WHEEL_KEYS,
+    CALIB_ACTION,
+    CALIB_GAIN_MIN,
+    CALIB_GAIN_MAX,
+    CALIB_GAIN_DEFAULT,
+    CALIB_MINPWM_MIN,
+    CALIB_MINPWM_MAX,
+    CALIB_MINPWM_DEFAULT,
     PWM_LIMIT_MIN,
     PWM_LIMIT_MAX,
     PWM_LIMIT_DEFAULT,
@@ -213,6 +287,8 @@
     shapeGyroDeg,
     encodeControlPacket,
     encodeEstopCommand,
-    decodeStatusTelemetry
+    decodeStatusTelemetry,
+    encodeCalibPacket,
+    decodeCalibTelemetry
   });
 })();
